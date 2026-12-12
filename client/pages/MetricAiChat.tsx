@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   ArrowUp,
@@ -103,6 +103,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export default function MetricAiChat() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
 
   const [status, setStatus] = useState<MetricAiStatus | null>(null);
@@ -207,31 +208,63 @@ export default function MetricAiChat() {
   // ------------------------------------------
   // Restore a persisted support thread (if any) — shows the strip when the
   // conversation still exists and hasn't been concluded.
+  //
+  // Deep links: /metric-ai?support=1&conversation=<id> (support_reply push,
+  // Settings "Open support chat", admin-desk hand-offs).
+  //   - with conversation id: open THAT session directly.
+  //   - without id: open the stored session, or start a new one by auto-
+  //     opening the human-handoff dialog.
   // ------------------------------------------
   useEffect(() => {
+    const supportParam = searchParams.get("support") === "1";
+    const conversationParam = searchParams.get("conversation");
     const stored = readStoredSupportThread(METRIC_AI_SUPPORT_KEY);
-    if (!stored) return;
+    const targetId = conversationParam || stored?.conversationId || null;
+    // Consume the params immediately so back-navigation doesn't re-trigger.
+    if (supportParam || conversationParam) {
+      searchParams.delete("support");
+      searchParams.delete("conversation");
+      setSearchParams(searchParams, { replace: true });
+    }
+    if (!supportParam && !stored) return;
     let disposed = false;
     (async () => {
-      try {
-        const res = await getMySupportMessages(stored.conversationId);
-        if (disposed) return;
-        if (res.status === "resolved" || res.status === "closed") {
-          clearStoredSupportThread(METRIC_AI_SUPPORT_KEY);
-        } else {
-          setSupport({ id: stored.conversationId });
+      if (targetId) {
+        try {
+          const res = await getMySupportMessages(targetId);
+          if (disposed) return;
+          if (res.status === "resolved" || res.status === "closed") {
+            clearStoredSupportThread(METRIC_AI_SUPPORT_KEY);
+            if (supportParam) {
+              // Session concluded — let the customer start a fresh one.
+              setHandoffDialogOpen(true);
+            }
+          } else {
+            if (!stored) {
+              // Arrived via notification for a session this device has not
+              // persisted yet — persist it so the resume chip works later.
+              writeStoredSupportThread({ conversationId: targetId, accessKey: null }, METRIC_AI_SUPPORT_KEY);
+            }
+            setSupport({ id: targetId });
+            if (supportParam) setView("support");
+          }
+        } catch (err: any) {
+          if (disposed) return;
+          if (err?.response?.status === 404) {
+            clearStoredSupportThread(METRIC_AI_SUPPORT_KEY);
+            if (supportParam) setHandoffDialogOpen(true);
+          }
+          // Other failures: skip the strip for this session.
         }
-      } catch (err: any) {
-        if (disposed) return;
-        if (err?.response?.status === 404) {
-          clearStoredSupportThread(METRIC_AI_SUPPORT_KEY);
-        }
-        // Other failures: skip the strip for this session.
+      } else if (supportParam) {
+        // No existing session — open the handoff dialog to start one.
+        setHandoffDialogOpen(true);
       }
     })();
     return () => {
       disposed = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Prefill the handoff dialog (localStorage first, then the auth profile).

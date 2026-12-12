@@ -7,6 +7,14 @@
  *       Accept / Decline actions.
  *   { type: 'missed-call', callId?, callerName?, url? }
  *     → normal notification.
+ *   { type: 'chat-message', conversationId?, senderName?, message? }
+ *     → notification with Reply / Mark as read actions. Reply (and the
+ *       default tap) focus or open /chat?conversation=<id>&reply=1; the
+ *       app then selects the thread, focuses the composer and flashes it.
+ *       "Mark as read" POSTs <apiBase>/chat/conversations/<id>/read with a
+ *       token borrowed from an open client over a MessageChannel handshake
+ *       ('sw-request-token'); with no client/token it falls back to just
+ *       opening the thread (the app marks it read on load).
  *   anything else with title/body → generic notification.
  *
  * notificationclick:
@@ -14,7 +22,10 @@
  *     to the app (which opens /join-call?call=<id>&auto=1 and rings the UI),
  *     focusing an existing client when possible.
  *   - decline → postMessage { type:'sw-call-action', action:'decline', callId }.
- *   - default → focus or open notification.data.url.
+ *   - chat 'reply' → same focus-or-open logic as the default tap, using the
+ *     notification's deep link (/chat?conversation=<id>&reply=1).
+ *   - chat 'mark-read' → POST <apiBase>/chat/conversations/<id>/read with a
+ *     token borrowed from an open client; fallback = open the thread.
  */
 
 self.addEventListener("install", (event) => {
@@ -82,7 +93,10 @@ self.addEventListener("push", (event) => {
     const sender = data.senderName || data.sender_name || data.title || "New message";
     const convo = data.conversationId || data.conversation_id || "";
     const body = data.message || data.body || "";
-    const deepLink = "/chat" + (convo ? "?conversation=" + encodeURIComponent(convo) : "");
+    // Reply-friendly deep link: the app focuses the composer for this thread.
+    const deepLink = convo
+      ? "/chat?conversation=" + encodeURIComponent(convo) + "&reply=1"
+      : "/chat";
     event.waitUntil(
       self.registration.showNotification(sender, {
         body: body,
@@ -90,6 +104,10 @@ self.addEventListener("push", (event) => {
         icon: "/icon-192.png",
         badge: "/icon-192.png",
         data: { url: deepLink, conversationId: convo, type: "chat-message" },
+        actions: [
+          { action: "reply", title: "Reply" },
+          { action: "mark-read", title: "Mark as read" },
+        ],
       }),
     );
     return;
@@ -117,6 +135,40 @@ async function postActionToClients(action, callId) {
   return clientList;
 }
 
+/**
+ * Ask any open app window for the auth token (the SW cannot read
+ * localStorage itself). PushManager replies over a MessageChannel with
+ * { token, apiBase, userId, businessId }. Resolves null when no client is
+ * open or nothing answers within the timeout — callers then fall back to
+ * just opening the app (Chat marks the conversation read on load anyway).
+ */
+function requestAuthTokenFromClients() {
+  return (async () => {
+    let clientList = [];
+    try {
+      clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    } catch (e) {
+      return null;
+    }
+    for (const client of clientList) {
+      try {
+        const token = await new Promise((resolve) => {
+          const channel = new MessageChannel();
+          const timer = setTimeout(() => resolve(null), 1500);
+          channel.port1.onmessage = (ev) => {
+            clearTimeout(timer);
+            const d = ev && ev.data;
+            resolve(d && d.token ? d : null);
+          };
+          client.postMessage({ type: "sw-request-token" }, [channel.port2]);
+        });
+        if (token) return token;
+      } catch (e) { /* try the next client */ }
+    }
+    return null;
+  })();
+}
+
 self.addEventListener("notificationclick", (event) => {
   const notification = event.notification;
   const action = event.action;
@@ -141,7 +193,43 @@ self.addEventListener("notificationclick", (event) => {
         return;
       }
 
-      // Default click → focus existing client or open the deep link.
+      // Chat: Mark as read → POST the conversation read endpoint with the
+      // token borrowed from an open client (the SW cannot read localStorage
+      // itself). No token available (app closed / handshake timeout) or the
+      // fetch failed? Fall through to the default focus-or-open logic below
+      // — opening the thread marks it read via the app's on-open read
+      // cursor. NOTE: the read URL is built by string concatenation; a
+      // leading slash via new URL(url, base) would DROP the /api prefix when
+      // apiBase ends in /api (→ 404s).
+      if (action === "mark-read" && data.type === "chat-message" && data.conversationId) {
+        const auth = await requestAuthTokenFromClients();
+        if (auth && auth.token) {
+          try {
+            const apiBase = (auth.apiBase || "/api").trim();
+            const readUrl =
+              apiBase.replace(/\/$/, "") +
+              "/chat/conversations/" +
+              encodeURIComponent(data.conversationId) +
+              "/read";
+            const headers = { "Authorization": "Bearer " + auth.token };
+            // This app's API identifies requests via the x-user-id /
+            // x-business-id headers — mirror what api-client.ts sends.
+            if (auth.userId) headers["x-user-id"] = auth.userId;
+            if (auth.businessId) headers["x-business-id"] = auth.businessId;
+            const res = await fetch(readUrl, {
+              method: "POST",
+              headers: headers,
+            });
+            if (res.ok) return; // silently read — no window opened
+          } catch (e) {
+            /* fall through to the app-open fallback */
+          }
+        }
+      }
+
+      // Chat "reply" (and the default tap, plus a mark-read that couldn't
+      // POST) → focus existing client or open the deep link
+      // (/chat?conversation=<id>&reply=1).
       const urlToOpen = new URL(data.url || "/", self.location.origin).href;
       const clientList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const existing = clientList.find((c) => c.url === urlToOpen);
