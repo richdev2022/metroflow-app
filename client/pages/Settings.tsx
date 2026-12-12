@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Layout from "@/components/layout";
 import { api } from "@/lib/api-client";
 import { BusinessProfile, OtpPreferenceResponse, FeeConfig, OtpEnabledResponse } from "@shared/api";
@@ -6,13 +6,16 @@ import { assertApiSuccess, getApiMessage, pickResponseField } from "@/lib/api-re
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
+import { checkPasswordPolicy, PasswordPolicyChecklist } from "@/components/password-policy";
 import PinInput from "@/components/PinInput";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, Building, Phone, Settings as SettingsIcon, CreditCard, ShieldCheck, Lock, KeyRound } from "lucide-react";
+import { Loader2, Building, Phone, Settings as SettingsIcon, CreditCard, ShieldCheck, Lock, KeyRound, LifeBuoy, AlertTriangle } from "lucide-react";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useNavigate } from "react-router-dom";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { IndustryCombobox } from "@/components/industry-combobox";
@@ -63,6 +66,32 @@ export default function Settings() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordLoading, setPasswordLoading] = useState(false);
+  // Danger Zone — the self-serve account deletion flow is embedded straight
+  // from the marketing site (metricorex.com/delete-account?embed=1) so there
+  // is exactly ONE deletion implementation across site, web apps and mobile.
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const deleteFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const navigate = useNavigate();
+
+  // The embedded site page postMessages its phase transitions — close the
+  // dialog once the request is in ("submitted"/"confirmed").
+  useEffect(() => {
+    if (!deleteDialogOpen) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event?.data as { source?: string; phase?: string } | null;
+      if (data?.source !== "metricorex-delete-account") return;
+      if (data.phase === "submitted" || data.phase === "confirmed") {
+        setDeleteDialogOpen(false);
+        toast({
+          title: "Deletion request received",
+          description:
+            "Check the inbox of the account email — confirm within 24 hours and our team will take it from there.",
+        });
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [deleteDialogOpen, toast]);
 
   // Contact Update States
   const [contactDialogOpen, setContactDialogOpen] = useState(false);
@@ -187,8 +216,9 @@ export default function Settings() {
 
   const handleSetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 8) {
-      toast({ title: "Error", description: "Password must be at least 8 characters", variant: "destructive" });
+    const policy = checkPasswordPolicy(newPassword);
+    if (!policy.ok) {
+      toast({ title: "Error", description: policy.error, variant: "destructive" });
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -220,8 +250,9 @@ export default function Settings() {
       toast({ title: "Error", description: "Please enter your current password", variant: "destructive" });
       return;
     }
-    if (newPassword.length < 8) {
-      toast({ title: "Error", description: "New password must be at least 8 characters", variant: "destructive" });
+    const policy = checkPasswordPolicy(newPassword);
+    if (!policy.ok) {
+      toast({ title: "Error", description: policy.error, variant: "destructive" });
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -748,9 +779,8 @@ export default function Settings() {
                   <form onSubmit={handleChangePassword} className="space-y-4 max-w-sm">
                     <div className="space-y-2">
                       <Label htmlFor="current-password">Current password</Label>
-                      <Input
+                      <PasswordInput
                         id="current-password"
-                        type="password"
                         value={currentPassword}
                         onChange={(e) => setCurrentPassword(e.target.value)}
                         placeholder="Enter your current password"
@@ -759,20 +789,19 @@ export default function Settings() {
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="new-password">New password</Label>
-                      <Input
+                      <PasswordInput
                         id="new-password"
-                        type="password"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="At least 8 characters"
                         autoComplete="new-password"
                       />
+                      <PasswordPolicyChecklist password={newPassword} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="confirm-password">Confirm password</Label>
-                      <Input
+                      <PasswordInput
                         id="confirm-password"
-                        type="password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Re-enter your password"
@@ -788,20 +817,19 @@ export default function Settings() {
                   <form onSubmit={handleSetPassword} className="space-y-4 max-w-sm">
                     <div className="space-y-2">
                       <Label htmlFor="new-password">New password</Label>
-                      <Input
+                      <PasswordInput
                         id="new-password"
-                        type="password"
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="At least 8 characters"
                         autoComplete="new-password"
                       />
+                      <PasswordPolicyChecklist password={newPassword} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="confirm-password">Confirm password</Label>
-                      <Input
+                      <PasswordInput
                         id="confirm-password"
-                        type="password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Re-enter your password"
@@ -1018,6 +1046,64 @@ export default function Settings() {
                 </DialogFooter>
               </DialogContent>
             </Dialog>
+
+            {/* MetricAi Customer Support — direct entry to the human support
+                desk (same backend as the website widget). Admin replies land
+                as support_reply notifications whose actionUrl opens the
+                session at /metric-ai?support=1&conversation=<id>. */}
+            <Card className="mb-4">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <LifeBuoy className="h-5 w-5" />
+                  MetricAi Customer Support
+                </CardTitle>
+                <CardDescription>
+                  Chat with our support team. Start with MetricAi — a human agent can join any time, and you will get a notification when they reply.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button onClick={() => navigate("/metric-ai?support=1")}>
+                  <LifeBuoy className="mr-2 h-4 w-4" />
+                  Open support chat
+                </Button>
+              </CardContent>
+            </Card>
+
+            {/* Danger Zone — self-serve account deletion, embedded from the
+                marketing site so site, web and mobile share one flow. */}
+            <Card className="mb-4 border-destructive/40">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-destructive">
+                  <AlertTriangle className="h-5 w-5" />
+                  Danger Zone
+                </CardTitle>
+                <CardDescription>
+                  Permanently delete your account and personal data (NDPR right to erasure). The request is confirmed by email, then processed by our team.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+                  <DialogTrigger asChild>
+                    <Button variant="destructive">Delete account</Button>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-2xl">
+                    <DialogHeader>
+                      <DialogTitle>Delete your account</DialogTitle>
+                      <DialogDescription>
+                        Submit the request below — we email you a confirmation link. Financial records we must legally keep are retained in anonymized form only.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <iframe
+                      ref={deleteFrameRef}
+                      title="Delete account"
+                      src={`${import.meta.env.VITE_SITE_URL || "https://metricorex.com"}/delete-account?embed=1`}
+                      className="w-full rounded-lg border bg-background"
+                      style={{ height: "min(72vh, 640px)" }}
+                    />
+                  </DialogContent>
+                </Dialog>
+              </CardContent>
+            </Card>
           </TabsContent>
 
           <TabsContent value="preference">
