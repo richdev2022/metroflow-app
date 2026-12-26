@@ -86,6 +86,9 @@ async function describeMediaBlock(message: string): Promise<string> {
   if (state === "denied") {
     return "Your browser blocked camera/mic for this site — tapping Enable can no longer ask. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”: your devices come back on automatically, no reload needed.";
   }
+  if (state === "prompt") {
+    return "Tap “Enable” (or the camera button) — your browser will ask for permission; choose Allow and your devices come back on automatically.";
+  }
   return message;
 }
 
@@ -1085,82 +1088,139 @@ export function CallRoom({
       mediaState.audioEnabled || callType === "audio" ? null : attempt("audio"),
       mediaState.videoEnabled || callType === "audio" ? null : attempt("video"),
     ]);
-    const failed = (micErr || camErr) as DOMException | null;
-    if (micErr || camErr) {
-      const name = String(failed?.name || "");
-      // The device is held by another app (Zoom/Teams/browser tab) — the
-      // classic NotReadableError. Telling the user to open site settings is
-      // wrong; name the actual cause.
-      if (name === "NotReadableError" || name === "TrackStartError") {
-        toast({
-          title: "Device is busy",
-          description:
-            "Your camera/microphone is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable again.",
-        });
+
+    // Full success — everything requested is live again.
+    if (!micErr && !camErr) {
+      setMediaBlocked(null);
+      toast({ title: "Media enabled", description: "You are back on air." });
+      return;
+    }
+
+    // PARTIAL success: exactly one device recovered. Announce the win and
+    // keep the banner only for the device still blocked — all-or-nothing
+    // handling left the banner up after the camera HAD come back, which read
+    // as "still broken" even though recovery worked.
+    if ((micErr === null) !== (camErr === null)) {
+      const recovered = micErr ? "Camera" : "Microphone";
+      const remaining = micErr ? "microphone" : "camera";
+      const failedErr = (micErr || camErr) as DOMException;
+      const failedName = String(failedErr?.name || "");
+      if (failedName === "NotReadableError" || failedName === "TrackStartError") {
         setMediaBlocked(
-          "Your camera/microphone is in use by another app. Close it and tap Enable.",
+          `Your ${remaining} is in use by another app. Close it and tap Enable.`,
         );
+        toast({
+          title: `${recovered} is on`,
+          description: `Your ${remaining} is in use by another app — close it (Zoom, Teams, another meeting tab) and tap Enable.`,
+        });
         return;
       }
-      // With the site permission granted, a NotAllowedError means the OS
-      // privacy layer is blocking — point there instead of browser settings.
-      const siteState = await queryMediaPermissionState();
-      if (siteState === "granted") {
+      const remainingState = await queryMediaPermissionState();
+      if (remainingState === "denied") {
         toast({
-          title: "Permission still blocked",
-          description:
-            "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again.",
+          title: `${recovered} is on`,
+          description: `Your ${remaining} is still blocked — click the camera/lock icon in the address bar and set it to Allow.`,
         });
-      } else if (siteState === "denied") {
-        // Chrome never re-prompts after an explicit Block — the address bar
-        // is the only way back. The permission watcher below re-acquires
-        // automatically the moment the user flips it to Allow.
+      } else if (remainingState === "granted") {
         toast({
-          title: "Allow access in the browser",
-          description:
-            "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
+          title: `${recovered} is on`,
+          description: `Your ${remaining} failed again — make sure no other app is using it, then tap Enable.`,
         });
       } else {
         toast({
-          title: "Permission still blocked",
-          description:
-            "Tap Enable again — your browser will ask for permission; choose Allow.",
+          title: `${recovered} is on`,
+          description: `Tap Enable again for the ${remaining} — the browser will ask; choose Allow.`,
         });
       }
+      setMediaBlocked(
+        await describeMediaBlock(
+          `${remaining === "microphone" ? "Microphone" : "Camera"} access is blocked. Tap “Enable” to allow it.`,
+        ),
+      );
       return;
     }
-    setMediaBlocked(null);
-    toast({ title: "Media enabled", description: "You are back on air." });
+
+    // Both failed — name the real blocker.
+    const failed = (micErr as DOMException) || (camErr as DOMException);
+    const name = String(failed?.name || "");
+    // The device is held by another app (Zoom/Teams/browser tab) — the
+    // classic NotReadableError. Telling the user to open site settings is
+    // wrong; name the actual cause.
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      toast({
+        title: "Device is busy",
+        description:
+          "Your camera/microphone is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable again.",
+      });
+      setMediaBlocked(
+        "Your camera/microphone is in use by another app. Close it and tap Enable.",
+      );
+      return;
+    }
+    // With the site permission granted, a NotAllowedError means the OS
+    // privacy layer is blocking — point there instead of browser settings.
+    const siteState = await queryMediaPermissionState();
+    if (siteState === "granted") {
+      toast({
+        title: "Permission still blocked",
+        description:
+          "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again.",
+      });
+    } else if (siteState === "denied") {
+      // Chrome never re-prompts after an explicit Block — the address bar
+      // is the only way back. The permission watcher below re-acquires
+      // automatically the moment the user flips it to Allow.
+      toast({
+        title: "Allow access in the browser",
+        description:
+          "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
+      });
+    } else {
+      toast({
+        title: "Permission still blocked",
+        description:
+          "Tap Enable again — your browser will ask for permission; choose Allow.",
+      });
+    }
   }, [callType, mediaState.audioEnabled, mediaState.videoEnabled, toast]);
   enableBlockedMediaRef.current = enableBlockedMedia;
 
   // Auto-recovery for the browser-DENIED case: Chrome never re-prompts after
   // an explicit Block, so the only path back is the user flipping the site
-  // permission themselves. The moment it turns "granted", re-acquire mic and
-  // camera without waiting for another Enable tap (or a reload).
+  // permission themselves. Watch for that flip with a POLL while the banner
+  // is up (a bare PermissionStatus.onchange is missed by some browsers and
+  // after right-click → Site settings changes), plus an immediate check on
+  // tab refocus. The moment access turns "granted", re-acquire mic and
+  // camera — no reload, no extra tap. The poll also refreshes the guidance
+  // text when the state changes, so the banner never goes stale.
   useEffect(() => {
     if (!mediaBlocked) return;
-    let cancelled = false;
-    const statuses: PermissionStatus[] = [];
-    const attach = async () => {
-      try {
-        for (const name of ["camera", "microphone"] as PermissionName[]) {
-          const st = await navigator.permissions.query({ name });
-          if (cancelled) return;
-          st.onchange = () => {
-            if (st.state === "granted") enableBlockedMediaRef.current();
-          };
-          statuses.push(st);
-        }
-      } catch {
-        // Permissions API unavailable (older Safari/Firefox) — the manual
-        // Enable button remains the recovery path.
+    const bannerText = mediaBlocked;
+    let stopped = false;
+    let lastState = "";
+    const tick = async () => {
+      const state = await queryMediaPermissionState();
+      if (stopped) return;
+      if (state !== lastState) {
+        lastState = state;
+        // A blocked device turned granted (denied→granted after Allow, or
+        // the OS privacy layer opened up): recover immediately. Fire on the
+        // first observation too — failing is harmless and self-heals.
+        if (state === "granted") enableBlockedMediaRef.current();
+        // State moved but access still not granted — re-describe so the
+        // banner matches reality instead of stale text.
+        void describeMediaBlock(bannerText).then((text) => {
+          if (!stopped && text) setMediaBlocked(text);
+        });
       }
     };
-    void attach();
+    const id = setInterval(tick, 2500);
+    document.addEventListener("visibilitychange", tick);
+    void tick();
     return () => {
-      cancelled = true;
-      for (const st of statuses) st.onchange = null;
+      stopped = true;
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [mediaBlocked]);
 
