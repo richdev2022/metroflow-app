@@ -601,6 +601,13 @@ export default function Meetings() {
             <ScheduleMeetingDialog
               open={isCreateDialogOpen}
               onOpenChange={setIsCreateDialogOpen}
+              onCreated={(created) => {
+                // Same entrance as instant meetings: straight to the new
+                // meeting's join page instead of a bare toast.
+                if (created?.meetingCode || created?.id) {
+                  navigate(`/meetings/${created.meetingCode || created.id}`);
+                }
+              }}
             />
           </div>
         </div>

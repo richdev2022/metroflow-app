@@ -43,6 +43,46 @@ import {
   type RoomWaitingEntry,
 } from "./SidePanels";
 
+/**
+ * Browser camera/mic permission state. `navigator.permissions.query` can
+ * throw (older Safari, Firefox restrictions) — callers must treat "unknown"
+ * as "keep the classic site-settings guidance".
+ */
+async function queryMediaPermissionState(): Promise<"granted" | "denied" | "prompt" | "unknown"> {
+  try {
+    const [cam, mic] = await Promise.all([
+      navigator.permissions.query({ name: "camera" as PermissionName }),
+      navigator.permissions.query({ name: "microphone" as PermissionName }),
+    ]);
+    if (cam.state === "denied" || mic.state === "denied") return "denied";
+    if (cam.state === "granted" || mic.state === "granted") return "granted";
+    return "prompt";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * getUserMedia denials are ambiguous: with the SITE permission granted, the
+ * browser still throws NotAllowedError when the OS privacy layer (Windows →
+ * Privacy & security → Camera/Microphone, macOS → System Settings → Privacy)
+ * blocks the device, or another app holds it. When the Permissions API says
+ * the site already has access, swap the misleading "allow it in your
+ * browser" banner for system-level guidance.
+ */
+async function describeMediaBlock(message: string): Promise<string> {
+  const isDenial =
+    /access was denied|access is blocked|permissions in your browser settings|allow camera/i.test(
+      message,
+    );
+  if (!isDenial) return message;
+  const state = await queryMediaPermissionState();
+  if (state === "granted") {
+    return "Browser permissions are ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (allow apps), close other apps using the camera (Zoom, Teams…), then tap Enable.";
+  }
+  return message;
+}
+
 export interface CallRoomProps {
   /** Legacy prop: call/meeting code (socket join accepts code or UUID). */
   roomId?: string;
@@ -439,7 +479,15 @@ export function CallRoom({
           toast({ title: "Camera", description: msg });
           return;
         }
-        setMediaBlocked(e.message);
+        // The denial text can be wrong about WHERE access is blocked: with
+        // the site permission granted, getUserMedia still throws
+        // NotAllowedError when the OS privacy layer (Windows/macOS camera &
+        // microphone toggles) blocks the device — the "already enabled but
+        // it keeps asking" case. Re-describe via the Permissions API before
+        // showing the banner.
+        void describeMediaBlock(e.message).then((described) => {
+          setMediaBlocked(described);
+        });
       }),
       client.on("error", (e) => {
         setConnectionError(e.message);
@@ -998,11 +1046,38 @@ export function CallRoom({
       if (callType !== "audio" && !mediaState.videoEnabled) await client.setVideoEnabled(true);
       setMediaBlocked(null);
       toast({ title: "Media enabled", description: "You are back on air." });
-    } catch {
-      toast({
-        title: "Permission still blocked",
-        description: "Open your browser's site settings and allow camera & microphone, then reload.",
-      });
+    } catch (err) {
+      const name = (err as DOMException | undefined)?.name || "";
+      // The device is held by another app (Zoom/Teams/browser tab) — the
+      // classic NotReadableError. Telling the user to open site settings is
+      // wrong; name the actual cause.
+      if (name === "NotReadableError" || name === "TrackStartError") {
+        toast({
+          title: "Device is busy",
+          description:
+            "Your camera/microphone is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable again.",
+        });
+        setMediaBlocked(
+          "Your camera/microphone is in use by another app. Close it and tap Enable.",
+        );
+        return;
+      }
+      // With the site permission granted, a NotAllowedError means the OS
+      // privacy layer is blocking — point there instead of browser settings.
+      const siteState = await queryMediaPermissionState();
+      if (siteState === "granted") {
+        toast({
+          title: "Permission still blocked",
+          description:
+            "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again.",
+        });
+      } else {
+        toast({
+          title: "Permission still blocked",
+          description:
+            "Open your browser's site settings and allow camera & microphone, then reload.",
+        });
+      }
     }
   }, [callType, mediaState.audioEnabled, mediaState.videoEnabled, toast]);
 

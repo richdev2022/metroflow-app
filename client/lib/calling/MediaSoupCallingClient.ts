@@ -407,6 +407,12 @@ export class MediaSoupCallingClient implements CallingClient {
         this.emitter.emit("media:error", {
           message: "Camera/microphone access was denied. Enable permissions in your browser settings to be seen and heard.",
         });
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        // The device exists but another app holds it (Zoom/Teams/another
+        // meeting tab) — a permission prompt will never appear.
+        this.emitter.emit("media:error", {
+          message: "Your camera/microphone is in use by another app. Close it and tap Enable.",
+        });
       } else if (name === "NotFoundError" || name === "OverconstrainedError") {
         this.emitter.emit("media:error", { message: "No camera or microphone was found on this device." });
       } else {

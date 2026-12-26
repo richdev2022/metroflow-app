@@ -158,9 +158,29 @@ export default function CalendarPage() {
   };
 
   /**
+   * Entrance for ONE meeting from the calendar (day-cell chip or side-panel
+   * row): scheduled/ongoing/instant → the join flow (/meetings/{code} — the
+   * route renders the countdown/Join-Early screen until it starts);
+   * finished/cancelled → the details/report page. Falls back from the
+   * meetingCode to the id route when the code is missing — the old
+   * `if (m.meetingCode) navigate(...)` SWALLOWED the click entirely (and
+   * row clicks navigated to /meetings/undefined) whenever the code was
+   * absent, which read as "no entrance to enter the meeting".
+   */
+  const openMeetingFromCalendar = (m: Meeting) => {
+    if (m.status === "completed" || m.status === "cancelled") {
+      if (m.id) navigate(`/meetings/detail/${m.id}`);
+      else if (m.meetingCode) navigate(`/meetings/${m.meetingCode}`);
+      return;
+    }
+    if (m.meetingCode || m.id) navigate(`/meetings/${m.meetingCode || m.id}`);
+  };
+
+  /**
    * Day-cell click behaviour:
    *  - exactly one appointment → open that meeting straight away
-   *  - several appointments  → focus the day (the side panel lists them all)
+   *  - several appointments  → focus the day (the side panel lists them all,
+   *    and every meeting chip in the grid is itself clickable)
    *  - empty day             → prompt the schedule dialog pre-filled with it
    */
   const handleDayClick = (date: Date, dayMeetings: Meeting[]) => {
@@ -168,13 +188,7 @@ export default function CalendarPage() {
     if (dayMeetings.length === 1) {
       const m = dayMeetings[0];
       if (m.status === "cancelled") return; // dead appointment — just focus the day
-      if (m.status === "completed") {
-        // Finished meeting → open its details/report, never the live room.
-        if (m.id) navigate(`/meetings/detail/${m.id}`);
-        else if (m.meetingCode) navigate(`/meetings/${m.meetingCode}`);
-        return;
-      }
-      if (m.meetingCode) navigate(`/meetings/${m.meetingCode}`);
+      openMeetingFromCalendar(m);
       return;
     }
     if (dayMeetings.length === 0) {
@@ -277,8 +291,18 @@ export default function CalendarPage() {
                         {dayMeetings.slice(0, 2).map((meeting) => (
                           <div
                             key={meeting.id}
-                            className={`text-[10px] leading-tight px-1 py-0.5 rounded border truncate ${STATUS_STYLES[meeting.status] || STATUS_STYLES.scheduled}`}
-                            title={meeting.title}
+                            role="button"
+                            tabIndex={-1}
+                            onClick={(e) => {
+                              // Each chip is its own entrance (esp. on
+                              // multi-meeting days, where the day click
+                              // only focuses the panel) — don't let the
+                              // day cell swallow it.
+                              e.stopPropagation();
+                              openMeetingFromCalendar(meeting);
+                            }}
+                            className={`cursor-pointer text-[10px] leading-tight px-1 py-0.5 rounded border truncate hover:brightness-110 ${STATUS_STYLES[meeting.status] || STATUS_STYLES.scheduled}`}
+                            title={`Open "${meeting.title}"`}
                           >
                             {meeting.status !== "cancelled" && (
                               <span className="font-semibold">{formatTime(meeting.startTime)} </span>
@@ -336,12 +360,21 @@ export default function CalendarPage() {
                 ) : (
                   selectedDayMeetings.map((meeting) => {
                     const repeatLabel = recurrenceLabel(meeting);
+                    const isFinished =
+                      meeting.status === "completed" || meeting.status === "cancelled";
                     return (
-                      <button
+                      <div
                         key={meeting.id}
-                        type="button"
-                        onClick={() => navigate(`/meetings/${meeting.meetingCode}`)}
-                        className="w-full text-left rounded-lg border p-3 hover:bg-accent/60 transition-colors space-y-1.5"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openMeetingFromCalendar(meeting)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            openMeetingFromCalendar(meeting);
+                          }
+                        }}
+                        className="w-full text-left rounded-lg border p-3 hover:bg-accent/60 transition-colors space-y-1.5 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="font-medium text-sm leading-snug">{meeting.title}</span>
@@ -383,7 +416,35 @@ export default function CalendarPage() {
                             Reminder scheduled 15 min before start
                           </div>
                         )}
-                      </button>
+                        {/* Explicit entrance: Join for live/scheduled/instant
+                            meetings, Details for finished ones — the row
+                            itself stays clickable too. */}
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          {isFinished ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openMeetingFromCalendar(meeting);
+                              }}
+                            >
+                              Details
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openMeetingFromCalendar(meeting);
+                              }}
+                            >
+                              <Video className="h-3.5 w-3.5 mr-1.5" />
+                              Join
+                            </Button>
+                          )}
+                        </div>
+                      </div>
                     );
                   })
                 )}
@@ -409,11 +470,18 @@ export default function CalendarPage() {
           </div>
         </div>
 
-        {/* Schedule dialog — opened from empty-day clicks, the day panel and the header button */}
+        {/* Schedule dialog — opened from empty-day clicks, the day panel and the header button.
+            After creation, jump straight to the new meeting's join page instead of leaving the
+            user on a bare toast with no entrance. */}
         <ScheduleMeetingDialog
           open={scheduleOpen}
           onOpenChange={setScheduleOpen}
           initialDate={scheduleDate}
+          onCreated={(created) => {
+            if (created?.meetingCode || created?.id) {
+              navigate(`/meetings/${created.meetingCode || created.id}`);
+            }
+          }}
         />
       </div>
     </Layout>
