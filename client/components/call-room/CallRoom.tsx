@@ -68,7 +68,10 @@ async function queryMediaPermissionState(): Promise<"granted" | "denied" | "prom
  * Privacy & security → Camera/Microphone, macOS → System Settings → Privacy)
  * blocks the device, or another app holds it. When the Permissions API says
  * the site already has access, swap the misleading "allow it in your
- * browser" banner for system-level guidance.
+ * browser" banner for system-level guidance; when the site permission was
+ * explicitly DENIED the browser will never re-prompt, so name the only real
+ * recovery (address-bar camera icon) — "tap the camera button" can never
+ * work in that state and the Enable banner used to loop the user forever.
  */
 async function describeMediaBlock(message: string): Promise<string> {
   const isDenial =
@@ -79,6 +82,9 @@ async function describeMediaBlock(message: string): Promise<string> {
   const state = await queryMediaPermissionState();
   if (state === "granted") {
     return "Browser permissions are ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (allow apps), close other apps using the camera (Zoom, Teams…), then tap Enable.";
+  }
+  if (state === "denied") {
+    return "Your browser blocked camera/mic for this site — tapping Enable can no longer ask. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”: your devices come back on automatically, no reload needed.";
   }
   return message;
 }
@@ -303,6 +309,8 @@ export function CallRoom({
   /** Requested-but-not-yet-applied media intents (client still connecting). */
   const pendingAudioRef = useRef<boolean | null>(null);
   const pendingVideoRef = useRef<boolean | null>(null);
+  /** Late-bound enableBlockedMedia so the permission watcher stays fresh. */
+  const enableBlockedMediaRef = useRef<() => void>(() => undefined);
 
   const remainingMs = endsAt ? Math.max(0, new Date(endsAt).getTime() - now) : null;
   const effectiveRoomId = identity;
@@ -1017,12 +1025,30 @@ export function CallRoom({
       });
     } catch (err: any) {
       const name = String(err?.name || "");
-      if (name === "NotAllowedError" || name === "NotFoundError" || name === "NotReadableError") {
-        setMediaBlocked(
-          kind === "audio"
-            ? "Microphone access is blocked. Tap “Enable” to allow it."
-            : "Camera access is blocked. Tap “Enable” to allow it.",
-        );
+      if (
+        name === "NotAllowedError" ||
+        name === "NotFoundError" ||
+        name === "NotReadableError" ||
+        name === "OverconstrainedError" ||
+        /denied|permission/i.test(String(err?.message || ""))
+      ) {
+        // Name the actual blocker instead of the generic "blocked" text:
+        // NotFoundError → no device, NotReadableError → another app holds it,
+        // NotAllowedError → browser or OS privacy layer (Permissions API
+        // decides which guidance applies).
+        const device = kind === "audio" ? "microphone" : "camera";
+        let base: string;
+        if (name === "NotFoundError" || name === "OverconstrainedError") {
+          base = `No ${device} was found on this device.`;
+        } else if (name === "NotReadableError" || name === "TrackStartError") {
+          base = `Your ${device} is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable.`;
+        } else {
+          base =
+            kind === "audio"
+              ? "Microphone access is blocked. Tap “Enable” to allow it."
+              : "Camera access is blocked. Tap “Enable” to allow it.";
+        }
+        void describeMediaBlock(base).then(setMediaBlocked);
       } else {
         toast({ title: "Could not change media", description: String(err?.message || "Try again in a moment.") });
       }
@@ -1037,17 +1063,31 @@ export function CallRoom({
     applyMediaIntent("video", !mediaState.videoEnabled);
   }, [applyMediaIntent, mediaState.videoEnabled]);
 
-  /** Re-request blocked permissions and re-publish. */
+  /**
+   * Re-request blocked permissions and re-publish. Mic and camera recover
+   * independently — the old mic-first-and-throw ordering meant one denied
+   * device permanently blocked the other's retry (camera tap did nothing
+   * while the mic was also blocked).
+   */
   const enableBlockedMedia = useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
-    try {
-      if (!mediaState.audioEnabled) await client.setAudioEnabled(true);
-      if (callType !== "audio" && !mediaState.videoEnabled) await client.setVideoEnabled(true);
-      setMediaBlocked(null);
-      toast({ title: "Media enabled", description: "You are back on air." });
-    } catch (err) {
-      const name = (err as DOMException | undefined)?.name || "";
+    const attempt = async (kind: "audio" | "video"): Promise<DOMException | null> => {
+      try {
+        if (kind === "audio") await client.setAudioEnabled(true);
+        else await client.setVideoEnabled(true);
+        return null;
+      } catch (err) {
+        return err as DOMException;
+      }
+    };
+    const [micErr, camErr] = await Promise.all([
+      mediaState.audioEnabled || callType === "audio" ? null : attempt("audio"),
+      mediaState.videoEnabled || callType === "audio" ? null : attempt("video"),
+    ]);
+    const failed = (micErr || camErr) as DOMException | null;
+    if (micErr || camErr) {
+      const name = String(failed?.name || "");
       // The device is held by another app (Zoom/Teams/browser tab) — the
       // classic NotReadableError. Telling the user to open site settings is
       // wrong; name the actual cause.
@@ -1071,15 +1111,58 @@ export function CallRoom({
           description:
             "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again.",
         });
+      } else if (siteState === "denied") {
+        // Chrome never re-prompts after an explicit Block — the address bar
+        // is the only way back. The permission watcher below re-acquires
+        // automatically the moment the user flips it to Allow.
+        toast({
+          title: "Allow access in the browser",
+          description:
+            "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
+        });
       } else {
         toast({
           title: "Permission still blocked",
           description:
-            "Open your browser's site settings and allow camera & microphone, then reload.",
+            "Tap Enable again — your browser will ask for permission; choose Allow.",
         });
       }
+      return;
     }
+    setMediaBlocked(null);
+    toast({ title: "Media enabled", description: "You are back on air." });
   }, [callType, mediaState.audioEnabled, mediaState.videoEnabled, toast]);
+  enableBlockedMediaRef.current = enableBlockedMedia;
+
+  // Auto-recovery for the browser-DENIED case: Chrome never re-prompts after
+  // an explicit Block, so the only path back is the user flipping the site
+  // permission themselves. The moment it turns "granted", re-acquire mic and
+  // camera without waiting for another Enable tap (or a reload).
+  useEffect(() => {
+    if (!mediaBlocked) return;
+    let cancelled = false;
+    const statuses: PermissionStatus[] = [];
+    const attach = async () => {
+      try {
+        for (const name of ["camera", "microphone"] as PermissionName[]) {
+          const st = await navigator.permissions.query({ name });
+          if (cancelled) return;
+          st.onchange = () => {
+            if (st.state === "granted") enableBlockedMediaRef.current();
+          };
+          statuses.push(st);
+        }
+      } catch {
+        // Permissions API unavailable (older Safari/Firefox) — the manual
+        // Enable button remains the recovery path.
+      }
+    };
+    void attach();
+    return () => {
+      cancelled = true;
+      for (const st of statuses) st.onchange = null;
+    };
+  }, [mediaBlocked]);
 
   const toggleScreenShare = useCallback(async () => {
     // Mobile browsers (Android/iOS Chrome, Safari) don't expose getDisplayMedia
