@@ -94,7 +94,7 @@ async function mediaDeviceCounts(): Promise<{ cams: number; mics: number }> {
  */
 async function describeMediaBlock(message: string): Promise<string> {
   const isDenial =
-    /access was denied|access is blocked|permissions in your browser settings|allow camera/i.test(
+    /access was denied|access is blocked|permissions in your browser settings|allow camera|was found|not found|no camera|no microphone/i.test(
       message,
     );
   if (!isDenial) return message;
