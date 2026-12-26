@@ -99,19 +99,16 @@ async function describeMediaBlock(message: string): Promise<string> {
     );
   if (!isDenial) return message;
   const state = await queryMediaPermissionState();
-  if (state === "granted") {
-    return "Browser permissions are ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (allow apps), close other apps using the camera (Zoom, Teams…), then tap Enable.";
-  }
-  if (state === "denied") {
-    // "denied" is ambiguous: site-level block OR no device exposed to the
-    // browser (Chrome says "denied" for absent devices too, even with the
-    // site setting ON). enumerateDevices tells them apart so the user never
-    // gets the address-bar lecture while their site permission is Allow.
-    const wantsCamera = /camera/i.test(message);
-    const wantsMic = /microphone|mic\b|audio/i.test(message);
-    const { cams, mics } = await mediaDeviceCounts();
-    const noCam = wantsCamera && cams === 0;
-    const noMic = wantsMic && mics === 0;
+  // Device absence must be checked in EVERY state: with no camera exposed
+  // Chrome reports state "prompt" (not just "denied"), so the no-device
+  // guidance below is the only correct answer in both states — the
+  // address-bar / "browser will ask" texts would loop the user forever.
+  const wantsCamera = /camera/i.test(message);
+  const wantsMic = /microphone|mic\b|audio/i.test(message);
+  const { cams, mics } = await mediaDeviceCounts();
+  const noCam = wantsCamera && cams === 0;
+  const noMic = wantsMic && mics === 0;
+  const noDeviceText = (() => {
     if (noCam && !noMic) {
       return "The browser cannot see any camera on this machine — in that state Chrome reports the camera permission as “denied” even when the site setting is ON. Check Windows Settings → Privacy & security → Camera (turn ON “Camera access” and “Let desktop apps access your camera”), or Device Manager, then tap Enable — no reload needed.";
     }
@@ -121,9 +118,21 @@ async function describeMediaBlock(message: string): Promise<string> {
     if (noCam && noMic) {
       return "The browser cannot see any camera or microphone on this machine. Check Windows Settings → Privacy & security → Camera / Microphone (turn ON access), then tap Enable — no reload needed.";
     }
+    return null;
+  })();
+  if (state === "granted") {
+    return "Browser permissions are ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (allow apps), close other apps using the camera (Zoom, Teams…), then tap Enable.";
+  }
+  if (state === "denied") {
+    // "denied" is ambiguous: site-level block OR no device exposed to the
+    // browser (Chrome says "denied" for absent devices too, even with the
+    // site setting ON). enumerateDevices tells them apart so the user never
+    // gets the address-bar lecture while their site permission is Allow.
+    if (noDeviceText) return noDeviceText;
     return "Camera/mic access is being denied — the site permission is blocked, or the system is blocking the device. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”; if it already shows Allow, check Windows Settings → Privacy & security → Camera / Microphone (turn on desktop-app access). Devices come back on automatically — no reload needed.";
   }
   if (state === "prompt") {
+    if (noDeviceText) return noDeviceText;
     return "Tap “Enable” (or the camera button) — your browser will ask for permission; choose Allow and your devices come back on automatically.";
   }
   return message;
