@@ -63,6 +63,25 @@ async function queryMediaPermissionState(): Promise<"granted" | "denied" | "prom
 }
 
 /**
+ * How many camera/mic devices the browser can actually see. Chrome reports
+ * the camera permission as "denied" when NO device is exposed to it (Windows
+ * "Camera access" or the desktop-apps toggle off, disabled device, no
+ * hardware) even though the site setting says Allow — enumerateDevices is
+ * the only way to tell that apart from a real site-level block.
+ */
+async function mediaDeviceCounts(): Promise<{ cams: number; mics: number }> {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return {
+      cams: devices.filter((d) => d.kind === "videoinput").length,
+      mics: devices.filter((d) => d.kind === "audioinput").length,
+    };
+  } catch {
+    return { cams: -1, mics: -1 };
+  }
+}
+
+/**
  * getUserMedia denials are ambiguous: with the SITE permission granted, the
  * browser still throws NotAllowedError when the OS privacy layer (Windows →
  * Privacy & security → Camera/Microphone, macOS → System Settings → Privacy)
@@ -84,6 +103,24 @@ async function describeMediaBlock(message: string): Promise<string> {
     return "Browser permissions are ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (allow apps), close other apps using the camera (Zoom, Teams…), then tap Enable.";
   }
   if (state === "denied") {
+    // "denied" is ambiguous: site-level block OR no device exposed to the
+    // browser (Chrome says "denied" for absent devices too, even with the
+    // site setting ON). enumerateDevices tells them apart so the user never
+    // gets the address-bar lecture while their site permission is Allow.
+    const wantsCamera = /camera/i.test(message);
+    const wantsMic = /microphone|mic\b|audio/i.test(message);
+    const { cams, mics } = await mediaDeviceCounts();
+    const noCam = wantsCamera && cams === 0;
+    const noMic = wantsMic && mics === 0;
+    if (noCam && !noMic) {
+      return "The browser cannot see any camera on this machine — in that state Chrome reports the camera permission as “denied” even when the site setting is ON. Check Windows Settings → Privacy & security → Camera (turn ON “Camera access” and “Let desktop apps access your camera”), or Device Manager, then tap Enable — no reload needed.";
+    }
+    if (noMic && !noCam) {
+      return "The browser cannot see any microphone on this machine. Check Windows Settings → Privacy & security → Microphone (turn ON access), then tap Enable — no reload needed.";
+    }
+    if (noCam && noMic) {
+      return "The browser cannot see any camera or microphone on this machine. Check Windows Settings → Privacy & security → Camera / Microphone (turn ON access), then tap Enable — no reload needed.";
+    }
     return "Your browser blocked camera/mic for this site — tapping Enable can no longer ask. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”: your devices come back on automatically, no reload needed.";
   }
   if (state === "prompt") {
@@ -1117,9 +1154,13 @@ export function CallRoom({
       }
       const remainingState = await queryMediaPermissionState();
       if (remainingState === "denied") {
+        const counts = await mediaDeviceCounts();
+        const noneLeft = remaining === "camera" ? counts.cams === 0 : counts.mics === 0;
         toast({
           title: `${recovered} is on`,
-          description: `Your ${remaining} is still blocked — click the camera/lock icon in the address bar and set it to Allow.`,
+          description: noneLeft
+            ? `Your ${recovered.toLowerCase()} is on, but the browser cannot see any ${remaining} on this machine — check Windows Settings → Privacy & security → Camera / Microphone, then tap Enable.`
+            : `Your ${remaining} is still blocked — click the camera/lock icon in the address bar and set it to Allow.`,
         });
       } else if (remainingState === "granted") {
         toast({
@@ -1140,9 +1181,13 @@ export function CallRoom({
       return;
     }
 
-    // Both failed — name the real blocker.
+    // Both failed — name the real blocker. The raw browser error goes into
+    // the toast: getUserMedia messages ("Permission dismissed by user",
+    // "Requested device not found", "Permission denied by system"…) are the
+    // only precise signal for which layer actually refused.
     const failed = (micErr as DOMException) || (camErr as DOMException);
     const name = String(failed?.name || "");
+    const rawErr = failed?.message ? ` (browser said: “${failed.message}”)` : "";
     // The device is held by another app (Zoom/Teams/browser tab) — the
     // classic NotReadableError. Telling the user to open site settings is
     // wrong; name the actual cause.
@@ -1150,7 +1195,8 @@ export function CallRoom({
       toast({
         title: "Device is busy",
         description:
-          "Your camera/microphone is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable again.",
+          "Your camera/microphone is in use by another app. Close it (Zoom, Teams, another meeting tab) and tap Enable again." +
+          rawErr,
       });
       setMediaBlocked(
         "Your camera/microphone is in use by another app. Close it and tap Enable.",
@@ -1164,22 +1210,39 @@ export function CallRoom({
       toast({
         title: "Permission still blocked",
         description:
-          "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again.",
+          "Browser access is ON, but the system is blocking the device. Check Windows Settings → Privacy & security → Camera / Microphone (or macOS System Settings → Privacy), make sure no other app is using the camera, then try again." +
+          rawErr,
       });
     } else if (siteState === "denied") {
       // Chrome never re-prompts after an explicit Block — the address bar
       // is the only way back. The permission watcher below re-acquires
-      // automatically the moment the user flips it to Allow.
-      toast({
-        title: "Allow access in the browser",
-        description:
-          "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
-      });
+      // automatically the moment the user flips it to Allow. BUT "denied"
+      // is also what Chrome reports when NO device is exposed (Windows
+      // privacy toggles off) — enumerateDevices tells the two apart, and
+      // the address-bar instruction is meaningless in the no-device case.
+      const counts = await mediaDeviceCounts();
+      const noDevice =
+        (camErr !== null && counts.cams === 0) || (micErr !== null && counts.mics === 0);
+      if (noDevice) {
+        toast({
+          title: "No camera/mic detected",
+          description:
+            "The browser cannot see a camera/microphone on this machine (Chrome then reports the permission as “denied” even with the site setting ON). Check Windows Settings → Privacy & security → Camera / Microphone — turn ON “Camera access” and “Let desktop apps access your camera” — then tap Enable." +
+            rawErr,
+        });
+      } else {
+        toast({
+          title: "Allow access in the browser",
+          description:
+            "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
+        });
+      }
     } else {
       toast({
         title: "Permission still blocked",
         description:
-          "Tap Enable again — your browser will ask for permission; choose Allow.",
+          "Tap Enable again — your browser will ask for permission; choose Allow." +
+          rawErr,
       });
     }
   }, [callType, mediaState.audioEnabled, mediaState.videoEnabled, toast]);
