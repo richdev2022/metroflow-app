@@ -121,7 +121,7 @@ async function describeMediaBlock(message: string): Promise<string> {
     if (noCam && noMic) {
       return "The browser cannot see any camera or microphone on this machine. Check Windows Settings → Privacy & security → Camera / Microphone (turn ON access), then tap Enable — no reload needed.";
     }
-    return "Your browser blocked camera/mic for this site — tapping Enable can no longer ask. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”: your devices come back on automatically, no reload needed.";
+    return "Camera/mic access is being denied — the site permission is blocked, or the system is blocking the device. Click the camera (or lock) icon in the address bar → set Camera & Microphone to “Allow”; if it already shows Allow, check Windows Settings → Privacy & security → Camera / Microphone (turn on desktop-app access). Devices come back on automatically — no reload needed.";
   }
   if (state === "prompt") {
     return "Tap “Enable” (or the camera button) — your browser will ask for permission; choose Allow and your devices come back on automatically.";
@@ -1234,7 +1234,7 @@ export function CallRoom({
         toast({
           title: "Allow access in the browser",
           description:
-            "Click the camera/lock icon in the address bar, set Camera & Microphone to Allow — we turn your devices back on automatically.",
+            "Click the camera/lock icon in the address bar → set Camera & Microphone to Allow; if it already shows Allow, Windows is blocking the device — check Settings → Privacy & security → Camera / Microphone. We turn your devices back on automatically.",
         });
       }
     } else {
