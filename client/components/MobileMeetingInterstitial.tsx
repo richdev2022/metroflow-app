@@ -4,20 +4,19 @@ import { Smartphone, Globe, Apple, PlayCircle, Loader2 } from "lucide-react";
 import { api } from "@/lib/api-client";
 
 /**
- * Mobile meeting-link interstitial.
+ * Mobile meeting-link interstitial — the CHOICE PAGE.
  *
- * Meeting links (https://app.metricorex.com/meetings/<code>) are opened in a
- * PHONE BROWSER most of the time — tapping "Join" there drops users into a
- * cramped web room when they should use the app. This screen shows:
- *   1. "Open in the app"  — tries metricorex:// then the Android intent://
- *      fallback; if neither fires within 2.5s (app not installed), we surface
- *      the store buttons.
- *   2. "Continue on the web" — renders the normal join flow.
- *   3. Store download buttons fed by the admin-configured links
- *      (GET /api/public/app-links → system_settings app_store_url /
- *      play_store_url, falling back to the newest app release store_url).
+ * Meeting links (https://app.metricorex.com/meetings/<code>) always open the
+ * PHONE BROWSER first: this screen asks the user where to take the meeting.
+ * Nothing fires automatically — "Open in the app" launches the app only on
+ * tap (metricorex://, or Android intent:// with the store/page fallback);
+ * "Continue with the web" renders the normal join flow. Desktop browsers
+ * never see this — they go straight to the web flow.
  *
- * Desktop browsers never see this — they go straight to the web flow.
+ * (This used to auto-fire the deep link on mount: Android then bounced
+ * straight into the app or the Play Store before the page ever rendered —
+ * exactly the behavior links must NOT have. The app launch is now strictly
+ * user-initiated.)
  */
 
 const isMobileDevice = () =>
@@ -119,64 +118,27 @@ export default function MobileMeetingInterstitial({
   const [launching, setLaunching] = useState(false);
   const links = useStoreLinks();
 
-  useEffect(() => {
-    if (!isMobile) return;
-    // Deep-link attempt already fired? Don't auto-fire twice on re-render.
-    if (continueOnWeb || showStores || launching) return;
+  // No auto-fire: the app launch happens ONLY when the user taps the button
+  // below — the page itself is the "web or mobile" choice the link opens.
+  const openInApp = () => {
     setLaunching(true);
     const deepLink = `${APP_SCHEME}://meetings/${encodeURIComponent(meetingCode)}`;
-    const started = Date.now();
-    let storeTimer: number | undefined;
-
-    const visibilityHandler = () => {
-      // If the app took over, the browser tab goes hidden — success, stop.
-      if (document.hidden) {
-        if (storeTimer) window.clearTimeout(storeTimer);
-      }
-    };
-    document.addEventListener("visibilitychange", visibilityHandler);
-
-    try {
-      if (isAndroid()) {
-        // intent:// launches the app when installed and falls back to the
-        // browser otherwise — the most reliable Android path in full Chrome.
-        const intentUrl =
-          `intent://meetings/${encodeURIComponent(meetingCode)}#Intent;` +
-          `scheme=${APP_SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(location.pathname)};end`;
-        window.location.href = intentUrl;
-        // WebView-type browsers (WhatsApp/Telegram/Instagram in-app, some OEM
-        // shells) BLOCK intent:// and custom-scheme navigations — the tab
-        // either does nothing or errors with the browser's own "page not
-        // found". If we are still visible after 1.2s, try the https
-        // UNIVERSAL link: the Android app registers an App Links
-        // intent-filter for app.metricorex.com, so this resolves even where
-        // intent:// is stripped.
-        window.setTimeout(() => {
-          if (!document.hidden && !continueOnWeb && !showStores) {
-            try {
-              window.location.href = `https://app.metricorex.com/meetings/${encodeURIComponent(meetingCode)}`;
-            } catch { /* store timer still covers it */ }
-          }
-        }, 1200);
-      } else {
-        window.location.href = deepLink;
-      }
-    } catch {
-      /* ignore — the store timer covers it */
+    if (isAndroid()) {
+      // intent:// launches the app when installed and falls back to the
+      // browser (this page) otherwise — the most reliable Android path.
+      const intentUrl =
+        `intent://meetings/${encodeURIComponent(meetingCode)}#Intent;` +
+        `scheme=${APP_SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(location.pathname)};end`;
+      window.location.href = intentUrl;
+    } else {
+      window.location.href = deepLink;
     }
-
-    // App didn't take over in 2.5s → show the download buttons.
-    storeTimer = window.setTimeout(() => {
-      if (!document.hidden) setShowStores(true);
+    // App didn't take over in 2.5s → surface the download buttons.
+    window.setTimeout(() => {
       setLaunching(false);
+      setShowStores(true);
     }, 2500);
-
-    return () => {
-      document.removeEventListener("visibilitychange", visibilityHandler);
-      if (storeTimer) window.clearTimeout(storeTimer);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile, meetingCode]);
+  };
 
   if (!isMobile || continueOnWeb) {
     return <>{children}</>;
@@ -191,8 +153,8 @@ export default function MobileMeetingInterstitial({
         <div className="space-y-2">
           <h1 className="text-2xl font-bold tracking-tight">Join this meeting</h1>
           <p className="text-sm text-muted-foreground">
-            For the best experience, open this meeting in the Metroflow mobile app. Prefer the
-            browser? You can continue on the web instead.
+            Open this meeting in the Metroflow mobile app, or continue in the browser — your
+            choice.
           </p>
         </div>
 
@@ -200,22 +162,7 @@ export default function MobileMeetingInterstitial({
           <button
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:opacity-70"
             disabled={launching}
-            onClick={() => {
-              setLaunching(true);
-              const deepLink = `${APP_SCHEME}://meetings/${encodeURIComponent(meetingCode)}`;
-              if (isAndroid()) {
-                const intentUrl =
-                  `intent://meetings/${encodeURIComponent(meetingCode)}#Intent;` +
-                  `scheme=${APP_SCHEME};package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(location.pathname)};end`;
-                window.location.href = intentUrl;
-              } else {
-                window.location.href = deepLink;
-              }
-              window.setTimeout(() => {
-                setLaunching(false);
-                setShowStores(true);
-              }, 2500);
-            }}
+            onClick={openInApp}
           >
             {launching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Smartphone className="h-4 w-4" />}
             Open in the app

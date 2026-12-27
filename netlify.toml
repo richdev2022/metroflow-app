@@ -10,8 +10,11 @@
   to = "/.netlify/functions/api"
   status = 200
 
-# Android App Links verification file must be served as raw JSON — the SPA
-# catch-all below would otherwise rewrite it to index.html.
+# Android App Links statement — INTENTIONALLY EMPTY ("[]").
+# Meeting links must ALWAYS open this web page first (the mobile
+# interstitial's "Open in the app" button is the only path into the app).
+# A real statement here would let Android auto-open the app on every link
+# tap, skipping the choice page. Keep this empty.
 [[redirects]]
   from = "/.well-known/assetlinks.json"
   to = "/.well-known/assetlinks.json"
