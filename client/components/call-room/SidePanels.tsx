@@ -54,7 +54,7 @@ export function SidePanel({
   return (
     <div
       className={cn(
-        "pointer-events-auto flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#141B2E]/95 backdrop-blur-xl",
+        "pointer-events-auto flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#111D3A]/95 backdrop-blur-xl",
         "absolute inset-x-3 bottom-24 z-30 max-h-[60vh] sm:inset-x-auto sm:right-4 sm:top-16 sm:bottom-24 sm:w-80",
         "animate-in slide-in-from-right-5 duration-200",
         className,
@@ -203,7 +203,7 @@ export function ParticipantsPanel({
               : false;
           return (
             <li key={p.id} className="flex items-center gap-3 px-4 py-2.5">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#2563EB] to-[#3B82F6] text-xs font-semibold text-white">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#216BFA] to-[#3B82F6] text-xs font-semibold text-white">
                 {(p.name || "?").slice(0, 2).toUpperCase()}
               </span>
               <div className="min-w-0 flex-1">
@@ -211,7 +211,7 @@ export function ParticipantsPanel({
                   {p.name}
                   {p.isLocal && <span className="ml-1 text-white/50">(you)</span>}
                 </p>
-                <p className="flex items-center gap-1 text-[11px] text-white/45">
+                <p className="flex items-center gap-1 text-[11px] text-[#AAB6CC]/80">
                   {p.isHost && (
                     <>
                       <Shield className="h-3 w-3 text-amber-400" /> Host ·{" "}
@@ -221,7 +221,7 @@ export function ParticipantsPanel({
                 </p>
               </div>
               <div className="flex items-center gap-1">
-                {muted ? <MicOff className="h-4 w-4 text-red-400" /> : <Mic className="h-4 w-4 text-white/40" />}
+                {muted ? <MicOff className="h-4 w-4 text-red-400" /> : <Mic className="h-4 w-4 text-[#AAB6CC]/75" />}
                 {videoOff && <VideoOff className="h-4 w-4 text-white/30" />}
                 {isHost && !p.isLocal && onMuteParticipant && !muted && (
                   <button
@@ -252,7 +252,7 @@ export function ParticipantsPanel({
         {onAddPeople && (
           <Button
             size="sm"
-            className="w-full gap-2 bg-[#2563EB] text-white hover:bg-[#1D4ED8]"
+            className="w-full gap-2 bg-[#216BFA] text-white hover:bg-[#1d5fe0]"
             onClick={onAddPeople}
           >
             <UserPlus className="h-4 w-4" />
@@ -297,11 +297,11 @@ export function ChatPanel({
     <SidePanel title="Chat" icon={<MessageSquare className="h-4 w-4" />} onClose={onClose}>
       <div ref={listRef} className="flex h-full flex-col gap-3 p-4">
         {messages.length === 0 && (
-          <p className="mt-6 text-center text-xs text-white/40">No messages yet. Say hello!</p>
+          <p className="mt-6 text-center text-xs text-[#AAB6CC]/75">No messages yet. Say hello!</p>
         )}
         {messages.map((m) => (
           <div key={m.id} className={cn("flex flex-col", m.isLocal || m.userId === currentUserId ? "items-end" : "items-start")}>
-            <span className="px-1 text-[11px] text-white/45">
+            <span className="px-1 text-[11px] text-[#AAB6CC]/80">
               {m.isLocal || m.userId === currentUserId ? "You" : m.senderName} ·{" "}
               {new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
             </span>
@@ -309,7 +309,7 @@ export function ChatPanel({
               className={cn(
                 "max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm",
                 m.isLocal || m.userId === currentUserId
-                  ? "rounded-br-sm bg-[#2563EB] text-white"
+                  ? "rounded-br-sm bg-[#216BFA] text-white"
                   : "rounded-bl-sm bg-white/10 text-white/90",
               )}
             >
@@ -333,7 +333,7 @@ export function ChatPanel({
             maxLength={1000}
             className="border-white/15 bg-white/5 text-white placeholder:text-white/35"
           />
-          <Button type="submit" size="sm" disabled={!draft.trim()} className="bg-[#2563EB] hover:bg-[#1D4ED8]">
+          <Button type="submit" size="sm" disabled={!draft.trim()} className="bg-[#216BFA] hover:bg-[#1d5fe0]">
             Send
           </Button>
         </form>
@@ -470,34 +470,34 @@ export function MeetingInfoPanel({
     <SidePanel title="Meeting details" icon={<Info className="h-4 w-4" />} onClose={onClose}>
       <dl className="space-y-3 p-4 text-sm">
         <div>
-          <dt className="text-xs uppercase tracking-wide text-white/40">Room</dt>
+          <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Room</dt>
           <dd className="text-white">{title || "Untitled"}</dd>
         </div>
         {inviteDetails?.code && (
           <div>
-            <dt className="text-xs uppercase tracking-wide text-white/40">Invite code</dt>
+            <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Invite code</dt>
             <dd className="font-mono text-white">{inviteDetails.code}</dd>
           </div>
         )}
         {inviteDetails?.password && (
           <div>
-            <dt className="text-xs uppercase tracking-wide text-white/40">Password</dt>
+            <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Password</dt>
             <dd className="font-mono text-white">{inviteDetails.password}</dd>
           </div>
         )}
         {startedAt && (
           <div>
-            <dt className="text-xs uppercase tracking-wide text-white/40">Started</dt>
+            <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Started</dt>
             <dd className="text-white">{new Date(startedAt).toLocaleString()}</dd>
           </div>
         )}
         <div>
-          <dt className="text-xs uppercase tracking-wide text-white/40">Connection</dt>
+          <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Connection</dt>
           <dd className="text-white">{providerLabel}</dd>
         </div>
         {/* Audio output routing (Google-Dialer-style speaker selection). */}
         <div>
-          <dt className="text-xs uppercase tracking-wide text-white/40">Audio output</dt>
+          <dt className="text-xs uppercase tracking-wide text-[#AAB6CC]/75">Audio output</dt>
           <dd>
             {sinkSupported ? (
               audioOutputs.length > 0 ? (
@@ -511,7 +511,7 @@ export function MeetingInfoPanel({
                         onClick={() => onSelectAudioOutput?.(d.deviceId)}
                         className={cn(
                           "flex min-h-10 items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
-                          active ? "bg-[#2563EB]/25 text-white ring-1 ring-[#2563EB]/60" : "text-white/70 hover:bg-white/10",
+                          active ? "bg-[#216BFA]/25 text-white ring-1 ring-[#216BFA]/60" : "text-white/70 hover:bg-white/10",
                         )}
                       >
                         {routeIcon(d.kind)}

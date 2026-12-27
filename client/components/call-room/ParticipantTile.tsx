@@ -30,9 +30,10 @@ const QUALITY_DOT: Record<RemoteParticipant["connectionQuality"], string | null>
 
 /**
  * One video tile in the call room grid. Renders remote camera video, a local
- * mirror, or an avatar fallback for audio-only participants. Tap/click the
- * tile to pin it to the stage (Google Meet behaviour). The tile is completely
- * provider-agnostic — it only knows MediaStream objects.
+ * mirror, or an avatar fallback for camera-off participants. Click the tile
+ * to pin it to the stage. The tile is completely provider-agnostic — it only
+ * knows MediaStream objects. Visual system: #111D3A card on #050D24, blue
+ * #216BFA accents, rounded-2xl.
  */
 export function ParticipantTile({
   participant,
@@ -96,12 +97,12 @@ export function ParticipantTile({
   return (
     <div
       className={cn(
-        "group/tile relative min-h-0 overflow-hidden rounded-2xl border bg-white/[0.06] backdrop-blur-sm transition-all duration-300",
+        "group/tile relative min-h-0 overflow-hidden rounded-2xl border bg-[#111D3A] transition-all duration-300",
         "animate-in fade-in zoom-in-95 duration-200",
         speaking
           ? "speak-glow border-emerald-400/80"
           : pinned
-            ? "border-[#60A5FA]/70"
+            ? "border-[#216BFA]/80"
             : "border-white/10",
         className,
       )}
@@ -118,21 +119,23 @@ export function ParticipantTile({
           className={cn("h-full w-full object-cover", isLocal && "scale-x-[-1]")}
         />
       ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-gradient-to-b from-white/[0.07] to-transparent px-2">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-2">
           <div
             className={cn(
-              "relative flex items-center justify-center rounded-full font-semibold text-white ring-2 ring-white/15",
-              "bg-gradient-to-br from-[#2563EB] via-[#3B82F6] to-[#60A5FA]",
-              large ? "h-24 w-24 text-3xl" : "h-14 w-14 text-lg",
+              "relative flex items-center justify-center rounded-full font-semibold text-white",
+              "bg-gradient-to-br from-[#216BFA] via-[#3B82F6] to-[#60A5FA]",
+              large ? "h-36 w-36 text-5xl sm:h-44 sm:w-44 sm:text-6xl" : "h-14 w-14 text-lg",
               speaking && "speak-glow rounded-full ring-emerald-300/40",
             )}
           >
             {initials || <Loader2 className="h-5 w-5 animate-spin text-white/60" />}
             {speaking && <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400/25" />}
           </div>
-          <span className="max-w-full truncate text-sm text-white/70">{displayName}</span>
+          <span className={cn("max-w-full truncate font-medium text-white", large ? "text-lg" : "text-sm")}>
+            {displayName}
+          </span>
           {isRoomAudioOnly && !isLocal && (
-            <span className="text-[11px] uppercase tracking-wide text-white/35">audio only</span>
+            <span className="text-[11px] uppercase tracking-wide text-[#AAB6CC]/70">audio only</span>
           )}
         </div>
       )}
@@ -151,7 +154,7 @@ export function ParticipantTile({
           className={cn(
             "absolute left-2 top-2 z-10 rounded-lg p-1.5 text-white backdrop-blur transition-all",
             pinned
-              ? "bg-[#2563EB]/90 text-white opacity-100"
+              ? "bg-[#216BFA]/90 text-white opacity-100"
               : "bg-black/45 opacity-0 hover:bg-black/65 group-hover/tile:opacity-100 focus-visible:opacity-100",
             "max-sm:opacity-0", // touch: tap the tile itself to pin
             pinned && "max-sm:opacity-100",
@@ -166,7 +169,7 @@ export function ParticipantTile({
       )}
 
       {pinned && (
-        <span className="absolute right-2 top-2 z-10 rounded-lg bg-[#2563EB]/90 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur">
+        <span className="absolute right-2 top-2 z-10 rounded-lg bg-[#216BFA]/90 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur">
           Pinned
         </span>
       )}
@@ -176,7 +179,7 @@ export function ParticipantTile({
         <span className="flex min-w-0 max-w-[75%] items-center gap-1.5 rounded-lg bg-black/55 py-0.5 pl-0.5 pr-2 backdrop-blur-sm">
           <span
             className={cn(
-              "flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#2563EB] to-[#60A5FA] text-[9px] font-bold text-white",
+              "flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-[#216BFA] to-[#60A5FA] text-[9px] font-bold text-white",
             )}
           >
             {initials || "?"}
@@ -190,7 +193,7 @@ export function ParticipantTile({
             </span>
           )}
           {participant?.screenSharing && (
-            <span className="rounded-lg bg-indigo-500/90 p-1 text-white" title="Sharing screen">
+            <span className="rounded-lg bg-[#216BFA]/90 p-1 text-white" title="Sharing screen">
               <MonitorUp className="h-3 w-3" />
             </span>
           )}
@@ -211,7 +214,7 @@ export function ParticipantTile({
               <Mic className="h-3 w-3" />
             </span>
           ) : (
-            <span className="rounded-lg bg-red-500/90 p-1 text-white" title="Muted">
+            <span className="rounded-lg bg-[#EF2929]/90 p-1 text-white" title="Muted">
               <MicOff className="h-3 w-3" />
             </span>
           )}

@@ -23,8 +23,22 @@ import {
   Check,
   Smile,
   Hand,
+  Maximize,
+  Minimize,
+  ChevronDown,
+  Info,
 } from "lucide-react";
 import type { AudioOutputDevice } from "@/lib/calling";
+
+/** Metricorex meeting-room palette (see the redesign spec). */
+export const ROOM_COLORS = {
+  deep: "#050D24",
+  surface: "#0B1735",
+  card: "#111D3A",
+  primary: "#216BFA",
+  danger: "#EF2929",
+  muted: "#AAB6CC",
+};
 
 interface ControlButtonSpec {
   key: string;
@@ -33,9 +47,13 @@ interface ControlButtonSpec {
   active?: boolean;
   disabled?: boolean;
   danger?: boolean;
+  /** Danger while ACTIVE (e.g. mic muted, recording on) — red fill, white icon. */
+  dangerWhenActive?: boolean;
   badge?: number;
   /** Not rendered at all (e.g. screen share on devices without getDisplayMedia). */
   hidden?: boolean;
+  /** Collapse into the More menu on narrow screens instead of the main row. */
+  overflow?: boolean;
   onClick: () => void;
 }
 
@@ -79,9 +97,25 @@ interface ControlBarProps {
   onToggleReactions?: () => void;
   raiseHandActive?: boolean;
   onToggleRaiseHand?: () => void;
+  /** Fullscreen stage toggle (layout/display control). */
+  fullscreenActive?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
-function CtrlButton({ spec, small }: { spec: ControlButtonSpec; small?: boolean }) {
+/**
+ * One circular dock control: dark translucent rest, blue active state, red
+ * danger states, white icons — consistent with the Metricorex meeting design.
+ */
+function CtrlButton({
+  spec,
+  small,
+  compact,
+}: {
+  spec: ControlButtonSpec;
+  small?: boolean;
+  compact?: boolean;
+}) {
+  const size = compact ? "h-10 w-10" : "h-12 w-12 sm:h-12 sm:w-12";
   return (
     <button
       type="button"
@@ -91,17 +125,20 @@ function CtrlButton({ spec, small }: { spec: ControlButtonSpec; small?: boolean 
       aria-label={spec.label}
       aria-pressed={spec.active}
       className={cn(
-        "relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full border transition-all sm:h-11 sm:w-11",
-        "phone-landscape:h-10 phone-landscape:w-10",
-        "border-white/10 bg-white/10 text-white backdrop-blur hover:bg-white/20 active:scale-95",
-        spec.active && "border-transparent bg-white text-[#0B0F1A] hover:bg-white/90",
-        spec.danger && "border-transparent bg-red-600 text-white hover:bg-red-500",
-        spec.disabled && "cursor-not-allowed opacity-40 hover:bg-white/10",
+        "relative flex shrink-0 items-center justify-center rounded-full transition-all duration-150 active:scale-95",
+        small ? "h-9 w-9" : size,
+        "bg-white/[0.08] text-white hover:bg-white/[0.16]",
+        spec.active &&
+          (spec.dangerWhenActive
+            ? "bg-[#EF2929] text-white hover:bg-[#d91f1f]"
+            : "bg-[#216BFA] text-white hover:bg-[#1d5fe0]"),
+        spec.danger && !spec.active && "bg-[#EF2929] text-white hover:bg-[#d91f1f]",
+        spec.disabled && "cursor-not-allowed opacity-40 hover:bg-white/[0.08]",
       )}
     >
       {spec.icon}
       {spec.badge ? (
-        <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+        <span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#EF2929] px-1 text-[10px] font-bold text-white ring-2 ring-[#0B1735]">
           {spec.badge > 9 ? "9+" : spec.badge}
         </span>
       ) : null}
@@ -117,24 +154,25 @@ function routeIcon(kind: AudioOutputDevice["kind"]) {
 }
 
 /**
- * Speaker-route popover (Google-Dialer-style output picker). Falls back to a
- * friendly system-routing notice on browsers without setSinkId (iOS Safari).
+ * Speaker-route popover. Falls back to a friendly system-routing notice on
+ * browsers without setSinkId (iOS Safari).
  */
 function SpeakerRouteControl({
   devices,
   selectedSinkId,
   sinkSupported,
   onSelect,
+  compact,
 }: {
   devices: AudioOutputDevice[];
   selectedSinkId: string;
   sinkSupported: boolean;
   onSelect: (deviceId: string) => void;
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Close on outside press (touch + mouse).
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
@@ -155,8 +193,8 @@ function SpeakerRouteControl({
         title="Audio routing follows the system — connect Bluetooth from Control Center"
         aria-label="Audio routing follows the system"
         className={cn(
-          "relative flex h-12 w-12 shrink-0 cursor-help items-center justify-center rounded-full border border-white/10 bg-white/10 text-white/60 backdrop-blur sm:h-11 sm:w-11",
-          "phone-landscape:h-10 phone-landscape:w-10",
+          "relative flex shrink-0 cursor-help items-center justify-center rounded-full bg-white/[0.08] text-white/60",
+          compact ? "h-10 w-10" : "h-12 w-12",
         )}
       >
         <Volume2 className="h-5 w-5" />
@@ -173,19 +211,22 @@ function SpeakerRouteControl({
         aria-label="Audio output"
         aria-expanded={open}
         className={cn(
-          "relative flex h-12 w-12 items-center justify-center rounded-full border transition-all sm:h-11 sm:w-11",
-          "phone-landscape:h-10 phone-landscape:w-10",
-          "border-white/10 bg-white/10 text-white backdrop-blur hover:bg-white/20 active:scale-95",
-          open && "border-transparent bg-white text-[#0B0F1A] hover:bg-white/90",
+          "relative flex shrink-0 items-center justify-center rounded-full transition-all duration-150 active:scale-95",
+          compact ? "h-10 w-10" : "h-12 w-12",
+          "bg-white/[0.08] text-white hover:bg-white/[0.16]",
+          open && "bg-[#216BFA] text-white hover:bg-[#1d5fe0]",
         )}
       >
-        {activeDevice ? routeIcon(activeDevice.kind) : <Volume2 className="h-5 w-5" />}
+        <span className="relative">
+          {activeDevice ? routeIcon(activeDevice.kind) : <Volume2 className="h-5 w-5" />}
+        </span>
+        <ChevronDown className={cn("ml-0.5 h-3 w-3 transition-transform", open && "rotate-180")} />
       </button>
       {open && (
         <div
           role="menu"
           aria-label="Audio output devices"
-          className="absolute bottom-[calc(100%+0.6rem)] left-1/2 z-40 w-60 max-w-[80vw] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/10 bg-[#141B2E]/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className="absolute bottom-[calc(100%+0.75rem)] left-1/2 z-40 w-60 max-w-[80vw] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/10 bg-[#111D3A]/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
         >
           <p className="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/40">
             Audio output
@@ -204,7 +245,7 @@ function SpeakerRouteControl({
                 }}
                 className={cn(
                   "flex min-h-10 w-full items-center gap-2 rounded-xl px-2.5 text-left text-sm transition-colors",
-                  active ? "bg-[#2563EB]/25 text-white" : "text-white/75 hover:bg-white/10",
+                  active ? "bg-[#216BFA]/25 text-white" : "text-white/75 hover:bg-white/10",
                 )}
               >
                 {routeIcon(d.kind)}
@@ -219,25 +260,78 @@ function SpeakerRouteControl({
   );
 }
 
+/** Items surfaced inside the "More" menu. */
+function MoreMenuItem({
+  icon,
+  label,
+  onClick,
+  active,
+  danger,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={cn(
+        "flex min-h-10 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm transition-colors",
+        active ? "bg-[#216BFA]/25 text-white" : "text-white/80 hover:bg-white/10",
+        danger && "text-red-300 hover:bg-red-500/15",
+      )}
+    >
+      <span className="shrink-0">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+    </button>
+  );
+}
+
 /**
- * The room's bottom control dock. Icon-only buttons that wrap onto extra rows
- * on narrow screens — nothing is ever clipped (fixes iOS Safari cutoffs).
- * Safe-area padding is applied by the footer wrapper.
+ * The meeting control dock — a centered, rounded pill of circular controls.
+ * On narrow screens the secondary actions collapse into the "More" menu so
+ * nothing ever overflows horizontally; End stays visually separated.
  */
 export function ControlBar(props: ControlBarProps) {
-  const buttons: ControlButtonSpec[] = [
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const [compact, setCompact] = useState(() => typeof window !== "undefined" && window.innerWidth < 640);
+
+  useEffect(() => {
+    const onResize = () => setCompact(window.innerWidth < 640);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!moreRef.current?.contains(e.target as Node)) setMoreOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown, { capture: true });
+    return () => window.removeEventListener("pointerdown", onDown, { capture: true } as any);
+  }, [moreOpen]);
+
+  const specs: ControlButtonSpec[] = [
     {
       key: "mic",
       icon: props.audioEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />,
       label: props.audioEnabled ? "Mute microphone" : "Unmute microphone",
       active: !props.audioEnabled,
+      dangerWhenActive: true,
       onClick: props.onToggleAudio,
     },
     {
       key: "cam",
       icon: props.videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />,
       label: props.videoEnabled ? "Turn camera off" : "Turn camera on",
-      active: !props.videoEnabled,
+      active: !props.videoEnabled && !props.audioOnlyRoom,
+      dangerWhenActive: true,
       disabled: props.audioOnlyRoom,
       onClick: props.onToggleVideo,
     },
@@ -246,11 +340,7 @@ export function ControlBar(props: ControlBarProps) {
       icon: props.screenSharing ? <MonitorX className="h-5 w-5" /> : <MonitorUp className="h-5 w-5" />,
       label: props.screenSharing ? "Stop sharing" : "Share screen",
       active: props.screenSharing,
-      // Hidden entirely on devices without display capture (mobile browsers):
-      // a disabled ghost button invited taps that could only ever fail.
-      ...(props.screenShareSupported === false
-        ? { hidden: true as const }
-        : {}),
+      ...(props.screenShareSupported === false ? { hidden: true as const } : {}),
       onClick: props.onToggleScreenShare,
     },
     {
@@ -259,6 +349,7 @@ export function ControlBar(props: ControlBarProps) {
       label: props.captionsEnabled ? "Hide captions" : "Live captions",
       active: props.captionsEnabled,
       disabled: !props.captionsSupported,
+      overflow: true,
       onClick: props.onToggleCaptions,
     },
     {
@@ -283,8 +374,9 @@ export function ControlBar(props: ControlBarProps) {
             icon: <Smile className="h-5 w-5" />,
             label: "Reactions",
             active: props.reactionsOpen,
+            overflow: true,
             onClick: props.onToggleReactions,
-          },
+          } as ControlButtonSpec,
         ]
       : []),
     ...(props.onToggleRaiseHand
@@ -294,14 +386,13 @@ export function ControlBar(props: ControlBarProps) {
             icon: <Hand className="h-5 w-5" />,
             label: props.raiseHandActive ? "Lower hand" : "Raise hand",
             active: props.raiseHandActive,
+            overflow: true,
             onClick: props.onToggleRaiseHand,
-          },
+          } as ControlButtonSpec,
         ]
       : []),
   ];
 
-  // Recording CTA — hosts only (backend also enforces host-only). Rendered
-  // right after the dock's main toggles so it is easy to find.
   const recordSpec: ControlButtonSpec | null = props.onToggleRecording
     ? {
         key: "record",
@@ -309,18 +400,45 @@ export function ControlBar(props: ControlBarProps) {
         label: props.recordingActive ? "Stop recording" : "Start recording",
         active: props.recordingActive,
         danger: props.recordingActive,
+        overflow: true,
         onClick: props.onToggleRecording,
       }
     : null;
 
+  // Compact screens: primary row is mic / cam / chat / participants + More.
+  const primarySpecs = compact
+    ? specs.filter((s) => !s.overflow && !s.hidden && ["mic", "cam", "chat", "participants"].includes(s.key))
+    : specs.filter((s) => !s.hidden);
+  const overflowSpecs = compact
+    ? specs.filter((s) => (s.overflow || (!["mic", "cam", "chat", "participants"].includes(s.key) && !s.hidden)))
+    : [];
+
   return (
-    <div className="pointer-events-auto flex w-full max-w-full flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-[#141B2E]/85 px-2.5 py-2 backdrop-blur-xl sm:gap-2">
-      {buttons.filter((spec) => !spec.hidden).map((spec) => (
-        <CtrlButton key={spec.key} spec={spec} />
+    <div
+      className={cn(
+        "pointer-events-auto flex w-fit max-w-[calc(100vw-1.5rem)] items-center justify-center gap-1.5 rounded-full border border-white/10 bg-[#0B1735]/90 px-2.5 py-2 shadow-xl shadow-black/30 backdrop-blur-xl sm:gap-2 sm:px-3",
+      )}
+    >
+      {primarySpecs.map((spec) => (
+        <CtrlButton key={spec.key} spec={spec} compact={compact} />
       ))}
-      {recordSpec && <CtrlButton spec={recordSpec} />}
-      {props.showSwitchCamera && (
+
+      {recordSpec && !compact && <CtrlButton spec={recordSpec} compact={compact} />}
+
+      {/* Speaker routing — always visible; caret popover */}
+      {props.onSelectSpeaker && (
+        <SpeakerRouteControl
+          devices={props.speakerDevices || []}
+          selectedSinkId={props.selectedSinkId || ""}
+          sinkSupported={props.sinkSupported !== false}
+          onSelect={props.onSelectSpeaker}
+          compact={compact}
+        />
+      )}
+
+      {props.showSwitchCamera && !compact && (
         <CtrlButton
+          compact={compact}
           spec={{
             key: "flip",
             icon: <SwitchCamera className="h-5 w-5" />,
@@ -329,16 +447,10 @@ export function ControlBar(props: ControlBarProps) {
           }}
         />
       )}
-      {props.onSelectSpeaker && (
-        <SpeakerRouteControl
-          devices={props.speakerDevices || []}
-          selectedSinkId={props.selectedSinkId || ""}
-          sinkSupported={props.sinkSupported !== false}
-          onSelect={props.onSelectSpeaker}
-        />
-      )}
-      {props.onMinimize && (
+
+      {props.onMinimize && !compact && (
         <CtrlButton
+          compact={compact}
           spec={{
             key: "minimize",
             icon: <PictureInPicture2 className="h-5 w-5" />,
@@ -347,30 +459,126 @@ export function ControlBar(props: ControlBarProps) {
           }}
         />
       )}
-      {props.onMore && (
+
+      {props.onToggleFullscreen && !compact && (
         <CtrlButton
+          compact={compact}
           spec={{
-            key: "more",
-            icon: <MoreVertical className="h-5 w-5" />,
-            label: "More options",
-            onClick: props.onMore,
+            key: "fullscreen",
+            icon: props.fullscreenActive ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />,
+            label: props.fullscreenActive ? "Exit fullscreen" : "Fullscreen",
+            active: props.fullscreenActive,
+            onClick: props.onToggleFullscreen,
           }}
         />
       )}
-      {/* Leave — ≥44px hit target on every device, never clipped, icon-only on
-          small screens; label appears from sm up when there's room. */}
+
+      {/* More — collapsed actions on compact screens, extra options otherwise */}
+      {(compact || props.onMore) && (
+        <div ref={moreRef} className="relative shrink-0">
+          <CtrlButton
+            compact={compact}
+            spec={{
+              key: "more",
+              icon: <MoreVertical className="h-5 w-5" />,
+              label: "More options",
+              active: moreOpen,
+              onClick: () => {
+                if (compact) setMoreOpen((v) => !v);
+                else props.onMore?.();
+              },
+            }}
+          />
+          {compact && moreOpen && (
+            <div
+              role="menu"
+              aria-label="More options"
+              className="absolute bottom-[calc(100%+0.75rem)] right-0 z-40 w-56 max-w-[80vw] overflow-hidden rounded-2xl border border-white/10 bg-[#111D3A]/95 p-1.5 shadow-2xl shadow-black/50 backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150"
+            >
+              {overflowSpecs
+                .filter((s) => !s.hidden)
+                .map((s) => (
+                  <MoreMenuItem
+                    key={s.key}
+                    icon={s.icon}
+                    label={s.label}
+                    active={s.active}
+                    danger={s.danger}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      s.onClick();
+                    }}
+                  />
+                ))}
+              {props.showSwitchCamera && (
+                <MoreMenuItem
+                  icon={<SwitchCamera className="h-5 w-5" />}
+                  label="Switch camera"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    props.onSwitchCamera?.();
+                  }}
+                />
+              )}
+              {props.onMinimize && (
+                <MoreMenuItem
+                  icon={<PictureInPicture2 className="h-5 w-5" />}
+                  label="Minimize call"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    props.onMinimize?.();
+                  }}
+                />
+              )}
+              {props.onToggleFullscreen && (
+                <MoreMenuItem
+                  icon={props.fullscreenActive ? <Minimize className="h-5 w-5" /> : <Maximize className="h-5 w-5" />}
+                  label={props.fullscreenActive ? "Exit fullscreen" : "Fullscreen"}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    props.onToggleFullscreen?.();
+                  }}
+                />
+              )}
+              {props.onMore && (
+                <MoreMenuItem
+                  icon={<Info className="h-5 w-5" />}
+                  label="Meeting details"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    props.onMore?.();
+                  }}
+                />
+              )}
+              {recordSpec && (
+                <MoreMenuItem
+                  icon={recordSpec.icon}
+                  label={recordSpec.label}
+                  active={recordSpec.active}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    recordSpec.onClick();
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* End / Leave — visually separated, prominent red */}
+      <div className="mx-0.5 h-8 w-px shrink-0 bg-white/15 sm:mx-1" />
       <button
         type="button"
         onClick={props.onLeave}
         title={props.leaveLabel || "Leave"}
         aria-label={props.leaveLabel || "Leave"}
         className={cn(
-          "flex h-12 min-h-[44px] min-w-[44px] max-w-full shrink-0 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-4 text-white transition-all hover:bg-red-500 active:scale-95 sm:h-11 sm:min-w-16 sm:px-5",
-          "phone-landscape:h-10 phone-landscape:min-h-[40px]",
+          "flex h-12 min-h-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded-full bg-[#EF2929] px-4 text-white transition-all hover:bg-[#d91f1f] active:scale-95 sm:h-12 sm:px-5",
         )}
       >
         <PhoneOff className="h-5 w-5" />
-        <span className="ml-1.5 hidden text-sm font-medium sm:inline">{props.leaveLabel || "Leave"}</span>
+        <span className="ml-1.5 hidden text-sm font-semibold sm:inline">{props.leaveLabel || "Leave"}</span>
       </button>
     </div>
   );

@@ -27,7 +27,7 @@ import { unwrapApiData } from "@/lib/api-response";
 import type { TeamMember } from "@shared/api";
 import { AddParticipantsModal } from "@/components/AddParticipantsModal";
 import { BrandLogo } from "@/components/BrandLogo";
-import { AlertCircle, CheckCircle2, Loader2, Radio, Timer, Wifi, WifiOff, Users, Info, PictureInPicture2, Mic, MicOff, Video, VideoOff } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, Radio, Timer, Wifi, WifiOff, Users, Info, PictureInPicture2, Mic, MicOff, Video, VideoOff, Maximize2, Minimize2, Monitor as MonitorIcon } from "lucide-react";
 import { Languages as LanguagesIcon, Sparkles as SparklesIcon, X as XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -174,7 +174,7 @@ export interface CallRoomProps {
 
 type Phase = "joining" | "waiting" | "connected" | "error" | "ended";
 
-const ROOM_BG = "bg-[#0B0F1A]";
+const ROOM_BG = "bg-[#050D24]";
 
 /** Captions on/off preference survives reloads. */
 const CAPTIONS_STORAGE_KEY = "metricorex:captions-enabled";
@@ -315,6 +315,25 @@ export function CallRoom({
 
   const [pinnedKey, setPinnedKey] = useState<string | null>(null);
 
+  // Fullscreen stage (layout/display control — header icon + toolbar + More).
+  const [fullscreenActive, setFullscreenActive] = useState(false);
+  useEffect(() => {
+    const onFsChange = () => setFullscreenActive(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+  const toggleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen();
+      } else {
+        void document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // browsers without fullscreen (iOS Safari) — silently ignore
+    }
+  }, []);
+
   // Audio output routing (speaker/earpiece/bluetooth) — see lib/calling/audio-routing.
   const [audioOutputs, setAudioOutputs] = useState<AudioOutputDevice[]>([]);
   const [selectedSinkId, setSelectedSinkId] = useState<string>(() => loadPersistedSinkId());
@@ -350,6 +369,9 @@ export function CallRoom({
   /** Teardown for the composite recorder (audio mixer, canvas loop, hidden videos). */
   const recordingCleanupRef = useRef<(() => void) | null>(null);
   const recognitionRef = useRef<any>(null);
+  /** Live mirrors for the recognition lifecycle (restart loops, teardown). */
+  const captionsEnabledRef = useRef(false);
+  const captionRestartTimerRef = useRef<number | undefined>(undefined);
   const clientUnsubsRef = useRef<Array<() => void>>([]);
   /** Late-bound handle so a failed connect can re-invoke connectMedia. */
   const connectMediaRef = useRef<(creds: CallingCredentials | null) => void>(() => undefined);
@@ -717,6 +739,12 @@ export function CallRoom({
   }, [phase]);
 
   // App-level socket events
+  // NOTE on deps: this effect must RE-RUN when the underlying singleton socket
+  // is replaced. `setSocketAuth` (guest joins, account switches) destroys and
+  // recreates the socket — handlers attached to the old instance are lost with
+  // it. `isConnected` flips false→true on the new connection, forcing a re-run,
+  // so chat / captions / reactions / waiting-room events are never orphaned on
+  // a dead socket (the live-captions-never-appear bug).
   useEffect(() => {
     const socket = getSingletonSocket();
     if (!socket) return;
@@ -963,7 +991,8 @@ export function CallRoom({
         socket.off(event, handler);
       }
     };
-  }, [connectMedia, displayName, effectiveRoomId, isGuest, isMeeting, localUserId, prefix, spawnReaction, toast]);
+    // isConnected intentionally included — see the NOTE above this effect.
+  }, [isConnected, connectMedia, displayName, effectiveRoomId, isGuest, isMeeting, localUserId, prefix, spawnReaction, toast]);
 
   // Socket reconnection handling — never strand a participant.
   useEffect(() => {
@@ -1737,6 +1766,8 @@ export function CallRoom({
   // Segments are relayed by the backend to everyone + persisted for meetings.
   // ------------------------------------------------------------------
   function stopLocalRecognition() {
+    captionsEnabledRef.current = false;
+    window.clearTimeout(captionRestartTimerRef.current);
     try {
       recognitionRef.current?.stop();
     } catch {
@@ -1754,16 +1785,38 @@ export function CallRoom({
     }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) {
-      toast({ title: "Captions not supported", description: "This browser does not support live captions." });
+      toast({ title: "Captions not supported", description: "This browser does not support live captions — try Chrome or Edge." });
       return;
     }
+    // Safari exposes webkitSpeechRecognition but IGNORES continuous:true —
+    // it stops after the first utterance. Detect it and restart per result
+    // instead of fighting the flag (previously captions died silently there).
+    const isWebKitOnly = !(window as any).SpeechRecognition && !!(window as any).webkitSpeechRecognition && /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
     const recognition = new SR();
-    recognition.continuous = true;
+    recognition.continuous = !isWebKitOnly;
     // Interim results keep the pill "live" for everyone — finals still create
     // the durable transcript segments.
     recognition.interimResults = true;
     recognition.lang = navigator.language || "en-US";
+
+    let restartAttempts = 0;
+    let everSpoke = false;
+
+    const scheduleRestart = (delay: number) => {
+      if (!recognitionRef.current || !captionsEnabledRef.current) return;
+      window.clearTimeout(captionRestartTimerRef.current);
+      captionRestartTimerRef.current = window.setTimeout(() => {
+        if (!recognitionRef.current) return;
+        try {
+          recognition.start();
+        } catch {
+          // start() while already started — the next onend retries
+        }
+      }, delay);
+    };
+
     const emitCaption = (text: string, isFinal: boolean) => {
+      everSpoke = true;
       // Same event/payload the backend already accepts (caption:segment).
       // speakerId/speakerName are included for identity; the backend also
       // resolves them server-side from the socket session.
@@ -1778,6 +1831,7 @@ export function CallRoom({
       });
     };
     recognition.onresult = (event: any) => {
+      restartAttempts = 0; // speaking — recognition is healthy again
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
         const text = String(result?.[0]?.transcript || "").trim();
@@ -1785,6 +1839,8 @@ export function CallRoom({
         if (result.isFinal) {
           interimCaptionRef.current.text = "";
           emitCaption(text, true);
+          // Safari single-shot mode: restart for the next utterance.
+          if (isWebKitOnly) scheduleRestart(150);
         } else {
           // Throttle interim relays (~250ms) — smooth pill without flooding.
           const now = Date.now();
@@ -1797,30 +1853,53 @@ export function CallRoom({
       }
     };
     recognition.onerror = (e: any) => {
-      if (e?.error === "not-allowed" || e?.error === "service-not-allowed") {
+      const kind = String(e?.error || "");
+      if (kind === "not-allowed" || kind === "service-not-allowed") {
         toast({ title: "Captions blocked", description: "Grant microphone access to use live captions." });
+        stopLocalRecognition();
+        setCaptionsEnabled(false);
+        try { localStorage.setItem(CAPTIONS_STORAGE_KEY, "0"); } catch { /* ignore */ }
+        return;
+      }
+      if (kind === "audio-capture") {
+        // The mic is held by the call itself on some devices — one honest
+        // message instead of a silent dead pill.
+        toast({ title: "Captions can't reach your microphone", description: "Your browser didn't give the speech service audio access. Captions stay off." });
+        stopLocalRecognition();
+        setCaptionsEnabled(false);
+        try { localStorage.setItem(CAPTIONS_STORAGE_KEY, "0"); } catch { /* ignore */ }
+        return;
+      }
+      // 'network' / 'aborted' / 'no-speech' — transient: retry with backoff
+      // instead of dying silently (the old code only handled not-allowed, so
+      // a network hiccup meant "captions on" forever with zero captions).
+      restartAttempts += 1;
+      if (restartAttempts <= 5) {
+        scheduleRestart(Math.min(1000 * restartAttempts, 4000));
+      } else if (!everSpoke) {
+        toast({ title: "Captions stopped", description: "The speech service is unreachable right now. Tap Live captions to try again." });
         stopLocalRecognition();
         setCaptionsEnabled(false);
         try { localStorage.setItem(CAPTIONS_STORAGE_KEY, "0"); } catch { /* ignore */ }
       }
     };
     recognition.onend = () => {
+      // Chrome auto-stops after silence; healthy restart unless we already
+      // gave up (recognitionRef cleared by an error path).
       if (recognitionRef.current) {
-        try {
-          recognition.start();
-        } catch {
-          // restart race — ignore
-        }
+        scheduleRestart(400);
       }
     };
     recognitionRef.current = recognition;
     try {
       recognition.start();
       setCaptionsEnabled(true);
+      captionsEnabledRef.current = true;
       try { localStorage.setItem(CAPTIONS_STORAGE_KEY, "1"); } catch { /* ignore */ }
-      toast({ title: "Live captions on", description: "You are broadcasting captions for everyone." });
+      toast({ title: "Live captions on", description: "You are broadcasting captions for everyone in the room." });
     } catch {
       setCaptionsEnabled(false);
+      captionsEnabledRef.current = false;
     }
   }, [captionsEnabled, displayName, effectiveRoomId, emitRoom, isMeeting, localUserId, toast]);
 
@@ -1931,6 +2010,19 @@ export function CallRoom({
   }, [gridTiles.length, stageTile, stripTiles.length]);
 
   const localSpeaking = activeSpeakerId === localUserId && mediaState.audioEnabled;
+
+  /**
+   * HERO STATE — single local participant, camera off, nobody else in the
+   * room: the prominent centred avatar + "camera off" presentation instead
+   * of a tiny tile in an empty stage.
+   */
+  const heroMode = useMemo(() => {
+    if (stageTile) return false;
+    if (gridTiles.length !== 1) return false;
+    if (remoteScreenTiles.length > 0 || localScreenStream) return false;
+    const hasVideo = !!localStream && mediaState.videoEnabled && callType !== "audio";
+    return !hasVideo;
+  }, [stageTile, gridTiles.length, remoteScreenTiles.length, localScreenStream, localStream, mediaState.videoEnabled, callType]);
 
   /** Head-count used by the top-bar chip (presence list wins over media list). */
   const participantCount = Math.max(appParticipants.length, mediaParticipants.length + 1);
@@ -2048,7 +2140,7 @@ export function CallRoom({
           >
             Try again
           </Button>
-          <Button className="bg-[#2563EB] hover:bg-[#1D4ED8]" onClick={onLeave}>
+          <Button className="bg-[#216BFA] hover:bg-[#1d5fe0]" onClick={onLeave}>
             Back to dashboard
           </Button>
         </div>
@@ -2061,7 +2153,7 @@ export function CallRoom({
       <div className={cn("fixed inset-0 z-50 flex flex-col items-center justify-center gap-4 px-6", ROOM_BG)}>
         <CheckCircle2 className="h-10 w-10 text-emerald-400" />
         <p className="text-lg font-medium text-white">{endedInfo || "You left the meeting"}</p>
-        <Button className="bg-[#2563EB] hover:bg-[#1D4ED8]" onClick={onLeave}>
+        <Button className="bg-[#216BFA] hover:bg-[#1d5fe0]" onClick={onLeave}>
           Back to dashboard
         </Button>
       </div>
@@ -2070,68 +2162,116 @@ export function CallRoom({
 
   return (
     <div className={cn("fixed inset-0 z-50 flex flex-col overflow-hidden", ROOM_BG)} style={{ height: "100dvh" }}>
-      {/* Top bar */}
-      <header className="relative z-20 flex items-center gap-2 border-b border-white/10 bg-[#141B2E]/60 px-2 py-2 backdrop-blur-xl sm:gap-3 sm:px-4">
-        <div className="flex items-center gap-2">
-          <BrandLogo size={26} showWordmark={false} />
-        </div>
+      {/* Top meeting header — brand | title + live status | room actions */}
+      <header className="relative z-20 flex h-16 shrink-0 items-center gap-3 border-b border-white/10 bg-[#0B1735]/80 px-3 backdrop-blur-xl sm:h-[72px] sm:px-5">
+        <BrandLogo
+          size={30}
+          showWordmark
+          wordmarkClassName="hidden text-lg font-bold tracking-tight text-white sm:block"
+          className="shrink-0"
+        />
+        <span className="hidden h-8 w-px shrink-0 bg-white/15 sm:block" />
+
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-white">{title || inviteDetails?.title || (isMeeting ? "Meeting" : "Call")}</p>
-          <div className="flex items-center gap-2 text-[11px] text-white/50">
-            <span className={cn("inline-flex items-center gap-1", connection === "connected" ? "text-emerald-400" : connection === "reconnecting" ? "text-amber-400" : "text-white/50")}>
-              {connection === "connected" ? <Wifi className="h-3 w-3" /> : connection === "reconnecting" ? <WifiOff className="h-3 w-3" /> : <Loader2 className="h-3 w-3 animate-spin" />}
+          <p className="truncate text-sm font-semibold text-white sm:text-[15px]">
+            {title || inviteDetails?.title || (isMeeting ? "Meeting" : "Call")}
+          </p>
+          <div className="flex items-center gap-1.5 text-[11px] text-[#AAB6CC] sm:gap-2 sm:text-xs">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 font-medium",
+                connection === "connected"
+                  ? "text-emerald-400"
+                  : connection === "reconnecting"
+                    ? "text-amber-400"
+                    : "text-[#AAB6CC]",
+              )}
+            >
+              <span className="relative flex h-2 w-2">
+                {connection === "connected" && (
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+                )}
+                <span
+                  className={cn(
+                    "relative inline-flex h-2 w-2 rounded-full",
+                    connection === "connected"
+                      ? "bg-emerald-400"
+                      : connection === "reconnecting"
+                        ? "bg-amber-400"
+                        : "bg-white/40",
+                  )}
+                />
+              </span>
               {connection === "connected" ? "Connected" : connection === "reconnecting" ? "Reconnecting…" : "Connecting…"}
             </span>
+            <span className="text-white/30">•</span>
             <span className="inline-flex items-center gap-1">
               <Timer className="h-3 w-3" />
               {formatDuration(now - joinedAtRef.current)}
             </span>
             {remainingMs != null && remainingMs > 0 && (
-              <span className={cn("inline-flex items-center gap-1", remainingMs < 5 * 60000 ? "text-amber-400" : "")}>
-                ends in {formatDuration(remainingMs)}
-              </span>
+              <>
+                <span className="hidden text-white/30 sm:inline">|</span>
+                <span className={cn("inline-flex items-center gap-1", remainingMs < 5 * 60000 ? "text-amber-400" : "text-[#AAB6CC]")}>
+                  ends in {formatDuration(remainingMs)}
+                </span>
+              </>
             )}
           </div>
         </div>
-        {/* Participant count chip */}
-        <span
-          className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-white/70 backdrop-blur sm:inline-flex"
-          title={`${participantCount} in this ${isMeeting ? "meeting" : "call"}`}
-        >
-          <Users className="h-3 w-3" />
-          {participantCount}
-        </span>
+
+        {recordingActive && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EF2929]/20 px-2.5 py-1 text-[11px] font-semibold text-red-300 ring-1 ring-[#EF2929]/40">
+            <Radio className="h-3 w-3 animate-pulse" /> Rec
+          </span>
+        )}
         {Object.keys(raisedHands).length > 0 && (
           <span
-            className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 backdrop-blur"
+            className="hidden items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-300 sm:inline-flex"
             title={`${Object.keys(raisedHands).map((id) => raisedHands[id].name).join(", ")} raised their hand`}
           >
             ✋ {Object.keys(raisedHands).length}
           </span>
         )}
-        {recordingActive && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-red-600/20 px-2.5 py-1 text-[11px] font-medium text-red-300">
-            <Radio className="h-3 w-3 animate-pulse" /> Rec
-          </span>
-        )}
-        <div className="flex items-center gap-0.5 sm:gap-1">
+
+        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+          {/* Participant count pill — opens the participants panel */}
           <button
             type="button"
             onClick={() => setParticipantsOpen((v) => !v)}
-            className={cn("relative rounded-lg p-2 text-white/70 hover:bg-white/10", participantsOpen && "bg-white/15 text-white")}
-            aria-label="Participants"
+            className={cn(
+              "relative flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-colors",
+              participantsOpen
+                ? "border-[#216BFA]/60 bg-[#216BFA]/20 text-white"
+                : "border-white/15 bg-white/[0.06] text-[#AAB6CC] hover:bg-white/[0.12] hover:text-white",
+            )}
+            aria-label={`Participants (${participantCount})`}
+            title={`${participantCount} in this ${isMeeting ? "meeting" : "call"}`}
           >
             <Users className="h-4 w-4" />
+            {participantCount}
             {isHost && waitingQueue.length > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-0.5 text-[9px] font-bold text-black">
+              <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-0.5 text-[9px] font-bold text-black">
                 {waitingQueue.length > 9 ? "9+" : waitingQueue.length}
               </span>
             )}
           </button>
+          {/* Invite — real invite modal for members, link copy for guests */}
+          {!isGuest ? (
+            <button
+              type="button"
+              onClick={openInviteModal}
+              className="hidden h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-[#AAB6CC] transition-colors hover:bg-white/[0.12] hover:text-white sm:flex"
+              aria-label="Invite participants"
+              title="Invite participants"
+            >
+              <Users className="h-4 w-4" />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={minimizeCall}
-            className="rounded-lg p-2 text-white/70 hover:bg-white/10"
+            className="hidden h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-[#AAB6CC] transition-colors hover:bg-white/[0.12] hover:text-white sm:flex"
             aria-label="Minimize call"
             title="Minimize call — it keeps running"
           >
@@ -2139,12 +2279,34 @@ export function CallRoom({
           </button>
           <button
             type="button"
+            onClick={toggleFullscreen}
+            className="hidden h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-[#AAB6CC] transition-colors hover:bg-white/[0.12] hover:text-white sm:flex"
+            aria-label={fullscreenActive ? "Exit fullscreen" : "Fullscreen"}
+            title={fullscreenActive ? "Exit fullscreen" : "Fullscreen"}
+          >
+            {fullscreenActive ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
             onClick={() => setInfoOpen((v) => !v)}
-            className={cn("hidden rounded-lg p-2 text-white/70 hover:bg-white/10 sm:block", infoOpen && "bg-white/15 text-white")}
+            className={cn(
+              "flex h-9 w-9 items-center justify-center rounded-full border transition-colors",
+              infoOpen
+                ? "border-[#216BFA]/60 bg-[#216BFA]/20 text-white"
+                : "border-white/15 bg-white/[0.06] text-[#AAB6CC] hover:bg-white/[0.12] hover:text-white",
+            )}
             aria-label="Meeting details"
+            title="Meeting details"
           >
             <Info className="h-4 w-4" />
           </button>
+          {/* Avatar */}
+          <span
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#216BFA] to-[#60A5FA] text-xs font-bold text-white ring-1 ring-white/20"
+            title={displayName}
+          >
+            {(displayName || "U").trim().split(/\s+/).slice(0, 2).map((p) => p.charAt(0).toUpperCase()).join("")}
+          </span>
         </div>
       </header>
 
@@ -2161,12 +2323,18 @@ export function CallRoom({
 
       {/* Main area */}
       <main className="relative min-h-0 flex-1 overflow-hidden p-2 phone-landscape:p-1.5 sm:p-3">
+        {/* Ambient backdrop — the redesign's diagonal blue streaks on deep navy */}
+        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
+          <div className="absolute -left-40 -top-48 h-[28rem] w-[46rem] rotate-[-18deg] rounded-[10rem] bg-gradient-to-br from-[#216BFA]/[0.13] to-transparent blur-3xl" />
+          <div className="absolute -bottom-56 -right-32 h-[26rem] w-[44rem] rotate-[-18deg] rounded-[10rem] bg-gradient-to-tl from-[#216BFA]/[0.10] to-transparent blur-3xl" />
+        </div>
+
         {stageTile ? (
-          <div className="flex h-full w-full flex-col gap-2">
+          <div className="relative flex h-full w-full flex-col gap-2">
             {/* Stage — always a 16:9 letterboxed box (aspect-ratio CSS) */}
             <div className="relative flex min-h-0 flex-1 items-center justify-center">
               {stageTile.kind === "screen" ? (
-                <div className="relative h-full w-full overflow-hidden rounded-2xl border border-indigo-400/40 bg-black">
+                <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#216BFA]/40 bg-black shadow-2xl shadow-black/40">
                   <video
                     autoPlay
                     playsInline
@@ -2177,7 +2345,8 @@ export function CallRoom({
                       if (el && el.srcObject !== stream) el.srcObject = stream || null;
                     }}
                   />
-                  <span className="absolute left-3 top-3 rounded-lg bg-indigo-600/80 px-2 py-1 text-xs font-medium text-white">
+                  <span className="absolute left-3 top-3 flex items-center gap-1.5 rounded-lg bg-[#216BFA]/85 px-2.5 py-1 text-xs font-medium text-white backdrop-blur">
+                    <MonitorIcon className="h-3.5 w-3.5" />
                     {stageTile.participant ? `${stageTile.participant.name}'s screen` : "Your screen"}
                   </span>
                 </div>
@@ -2187,15 +2356,62 @@ export function CallRoom({
             </div>
             {/* Filmstrip — fixed-height horizontal row, never stretches */}
             {stripTiles.length > 0 && (
-              <div className="flex h-24 shrink-0 snap-x gap-2 overflow-x-auto pb-1 custom-scrollbar phone-landscape:h-16 sm:h-28">
+              <div className="relative flex h-24 shrink-0 snap-x gap-2 overflow-x-auto pb-1 custom-scrollbar phone-landscape:h-16 sm:h-28">
                 {stripTiles.map((t) => renderCameraTile(t, { filmstrip: true }))}
               </div>
             )}
           </div>
+        ) : heroMode ? (
+          /* ----------------------------------------------------------------
+           * HERO STATE — single participant with camera off. The old design
+           * shrank this to a tiny tile in a vast empty stage; the redesign
+           * gives it a prominent, centred presentation (150–190px avatar,
+           * name, camera status and a one-tap camera action).
+           * ---------------------------------------------------------------- */
+          <div className="relative flex h-full w-full items-center justify-center">
+            <div className="flex flex-col items-center justify-center gap-3 text-center">
+              <div
+                className={cn(
+                  "relative flex h-40 w-40 items-center justify-center rounded-full bg-gradient-to-br from-[#216BFA] via-[#3B82F6] to-[#60A5FA] font-semibold text-white shadow-2xl shadow-[#216BFA]/25",
+                  "text-6xl sm:h-44 sm:w-44 sm:text-7xl",
+                  localSpeaking && mediaState.audioEnabled && "speak-glow rounded-full",
+                )}
+              >
+                {(displayName || "U").trim().split(/\s+/).slice(0, 2).map((p) => p.charAt(0).toUpperCase()).join("")}
+                {localSpeaking && mediaState.audioEnabled && (
+                  <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400/20" />
+                )}
+              </div>
+              <p className="text-xl font-bold text-white sm:text-2xl">{displayName} (You)</p>
+              <p className="flex items-center gap-2 text-sm text-[#AAB6CC]">
+                {mediaState.audioEnabled ? (
+                  <>
+                    <Mic className="h-4 w-4 text-emerald-400" />
+                    {callType === "audio" ? "You're in an audio-only room" : "Your camera is off"}
+                  </>
+                ) : (
+                  <>
+                    <MicOff className="h-4 w-4 text-[#EF2929]" />
+                    {callType === "audio" ? "You're in an audio-only room · mic muted" : "Your camera and microphone are off"}
+                  </>
+                )}
+              </p>
+              {callType !== "audio" && (
+                <button
+                  type="button"
+                  onClick={toggleVideo}
+                  className="mt-1 flex items-center gap-2 rounded-full bg-[#216BFA] px-6 py-3 text-sm font-semibold text-white transition-all hover:bg-[#1d5fe0] active:scale-95"
+                >
+                  <Video className="h-4 w-4" />
+                  Turn on camera
+                </button>
+              )}
+            </div>
+          </div>
         ) : (
-          <div className={cn("grid h-full w-full auto-rows-fr gap-2 sm:gap-3", gridCols)}>
+          <div className={cn("relative grid h-full w-full auto-rows-fr gap-2 sm:gap-3", gridCols)}>
             {remoteScreenTiles.map((t) => (
-              <div key={t.key} className="relative col-span-full overflow-hidden rounded-2xl border border-indigo-400/40 bg-black">
+              <div key={t.key} className="relative col-span-full overflow-hidden rounded-2xl border border-[#216BFA]/40 bg-black shadow-2xl shadow-black/40">
                 <video
                   autoPlay
                   playsInline
@@ -2212,7 +2428,7 @@ export function CallRoom({
               </div>
             ))}
             {localScreenStream && (
-              <div className="relative col-span-full overflow-hidden rounded-2xl border border-indigo-400/40 bg-black">
+              <div className="relative col-span-full overflow-hidden rounded-2xl border border-[#216BFA]/40 bg-black shadow-2xl shadow-black/40">
                 <video
                   autoPlay
                   playsInline
@@ -2222,14 +2438,19 @@ export function CallRoom({
                     if (el && el.srcObject !== localScreenStream) el.srcObject = localScreenStream;
                   }}
                 />
-                <span className="absolute left-3 top-3 rounded-lg bg-indigo-600/80 px-2 py-1 text-xs font-medium text-white">Your screen</span>
+                <span className="absolute left-3 top-3 rounded-lg bg-[#216BFA]/85 px-2.5 py-1 text-xs font-medium text-white backdrop-blur">Your screen</span>
               </div>
             )}
             {gridTiles.map((t) => renderCameraTile(t))}
           </div>
         )}
 
-        <CaptionsOverlay segments={captionSegments} enabled={captionsEnabled} onHide={() => setCaptionSegments([])} />
+        {/* Captions render for EVERYONE as soon as segments arrive — the
+            "Live captions" toggle controls only whether YOU broadcast (mic →
+            SpeechRecognition → relay). Receivers used to see nothing until
+            they found and pressed the toggle themselves, which read as
+            "captions are broken". */}
+        <CaptionsOverlay segments={captionSegments} enabled={captionsEnabled || captionSegments.length > 0} onHide={() => setCaptionSegments([])} />
 
         {/* MetricAi Call Copilot — caption language picker (shown with captions) */}
         {captionsEnabled && (
@@ -2322,7 +2543,7 @@ export function CallRoom({
 
         {/* Reaction bar — emoji picker strip above the control dock */}
         {reactionsOpen && (
-          <div className="pointer-events-auto absolute bottom-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/10 bg-[#141B2E]/95 px-2 py-1.5 shadow-xl backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150">
+          <div className="pointer-events-auto absolute bottom-3 left-1/2 z-40 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/10 bg-[#111D3A]/95 px-2 py-1.5 shadow-xl backdrop-blur-xl animate-in fade-in slide-in-from-bottom-2 duration-150">
             {REACTION_EMOJIS.map((emoji) => (
               <button
                 key={emoji}
@@ -2418,6 +2639,8 @@ export function CallRoom({
           onToggleRaiseHand={toggleRaiseHand}
           onMore={() => setInfoOpen(true)}
           onMinimize={minimizeCall}
+          fullscreenActive={fullscreenActive}
+          onToggleFullscreen={toggleFullscreen}
           onSwitchCamera={switchCamera}
           onLeave={requestLeave}
           leaveLabel={isHost ? "End" : "Leave"}
