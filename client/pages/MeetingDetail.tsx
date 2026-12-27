@@ -112,8 +112,14 @@ function NoteList({ icon, title, items }: { icon: React.ReactNode; title: string
  * recordings — with a downloadable PDF "Meeting Report".
  */
 export default function MeetingDetail() {
-  const { id } = useParams<{ id?: string; meetingCode?: string }>();
-  const meetingId = id || "";
+  // Param name varies by entry route: /meetings/detail/:meetingId (Calendar),
+  // /meetings/:meetingCode with a UUID (Meetings list — MeetingDetailRoute
+  // picks this component for UUIDs), legacy :id. Reading only `id` left
+  // meetingId empty, loadReport() early-returned and the page sat on
+  // "Loading meeting report…" forever — the "meeting detail takes forever"
+  // report. Accept every route shape.
+  const params = useParams<{ id?: string; meetingId?: string; meetingCode?: string }>();
+  const meetingId = params.id || params.meetingId || params.meetingCode || "";
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState<MeetingReportData | null>(null);
